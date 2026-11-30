@@ -89,9 +89,9 @@
 | [系统开关](docs/使用说明.md#系统开关) | 深色模式、蓝牙、WLAN、音量等一键切换：`关蓝牙`、`静音`、`音量 30`、`保持唤醒 1小时`；还有 `关机`、`重启`、`锁屏`（关机、重启要先确认，可单独关掉） | 随包，默认关 |
 | [截图与录屏](docs/使用说明.md#截图) | 截图、标注、打码、聚光灯、长截图、贴图（可分组）、截图翻译、录屏和 GIF、演示白板 | 随安装包附带，插件库更新 |
 | [图片文字搜索](docs/使用说明.md#图片文字搜索) | 搜图片和扫描件里的字，或 `ocr 关键词` | 插件库 |
-| 按意思找 | `? 去年报销的规定` | 插件库 |
-| 翻译 | `tr 句子` 翻译，`dict 单词` 查词典；默认用智谱 GLM 的免费模型，注册拿个免费密钥就能用；截图翻译也用它 | 插件库 |
-| 本地模型 | 在这台电脑上跑 AI 模型，“翻译”和“按意思找”选它就能离线用，内容不出本机；`llm` 看状态 | 插件库 |
+| [按意思找](docs/使用说明.md#ai-与模型) | `? 去年报销的规定`，不记得原词也能按意思找到文档 | 插件库 |
+| [翻译](docs/使用说明.md#ai-与模型) | `tr 句子` 翻译，`dict 单词` 查词典；默认用智谱 GLM 的免费模型，注册拿个免费密钥就能用，装了本地模型的不填密钥也能离线翻译；截图翻译也用它 | 插件库 |
+| [本地模型](docs/使用说明.md#ai-与模型) | 在这台电脑上跑 AI 模型，内容不出本机：翻译、AI 词典、按意思找选它就能离线用，也能在浏览器里和它对话、给别的软件当接口；`llm` 看状态 | 插件库 |
 | [网页搜索](docs/使用说明.md#网页搜索) | `baidu 天气`、`zhihu 显卡` | 插件库 |
 | 浏览器书签 | `bm 关键词`，搜 Chrome、Edge 的书签，拼音也行；打开开关后 `bh 关键词` 搜浏览历史 | 插件库 |
 | 局域网传输 | `传`，和开着 [LocalSend](https://localsend.org) 的手机、电脑互传文件 | 插件库 |
@@ -202,6 +202,21 @@ winget install LingCore.WinShun
 
 ### 最近更新
 
+**0.57.0**
+
+- ⏸️ 建内容索引可以**暂停、下次接着读**，也可以设成**只在电脑空闲时建立**；🤖 **本地模型**多了几个可选的模型，能**在浏览器里和它对话、给别的软件当接口**；🌐 翻译、按意思找**一点就用上本地模型**，没填密钥也能离线翻译。
+- 🛡️ Program Files 或 C 盘的权限改过时也**能装上索引服务**（#424 #426 #504）；Win顺 自己的插件**不再一个个要你点同意**，截图与录屏也会自己更新了。
+
+详见 [0.57.0 发布说明](docs/release-notes/v0.57.0.md)。
+
+**0.56.0**
+
+- 📋 剪贴板可以换成**简洁样式**，像 Windows 自带的一样只显示内容；🔎 搜索框右下角 ⓘ 里**一点就看到搜索语法**，点例子直接填进去（#516）；💽 **什么都没找到时说哪个盘没收录**，还能当场搜一遍。
+- 🧩 **插件跟着 Win顺 一起更新**，正在用的插件趁你走开时换上新版；🛡️ Win顺 以管理员身份运行时，**长截图能自动滚动管理员程序、结束进程也能结束它们**（#517）；🧮 公式识别复制的公式在剪贴板历史里**显示成公式**（#514）。
+- 🛠️ **修复** 点一下就“未响应”；收藏的插件功能越开越多；长截图里的黑块（#519）；打码互相串（#521）；复制的截图存成 .bmp 是黑的（#497）。
+
+详见 [0.56.0 发布说明](docs/release-notes/v0.56.0.md)。
+
 **0.55.0**
 
 - ⭐ 插件里常用的功能（截图翻译、贴图、现在小休、全部取消置顶……）可以**像应用一样收藏**，点一下就用，不用记快捷键。
@@ -216,23 +231,7 @@ winget install LingCore.WinShun
 - 🗄️ **恢复备份时选恢复哪些**，插件的**密码和密钥也能加密备份**；☁️ 云备份能在搜索框里查看、恢复、下载、删除云端的备份（#502）；🌐 翻译插件默认用**免费的智谱 GLM**，填个免费密钥就能用。
 - 🛠️ **修复** 150% 这类缩放下，按下截图的一瞬间画面变模糊（#510）。
 
-详见 [0.54.0 发布说明](docs/release-notes/v0.54.0.md)。
-
-**0.53.0**
-
-- ⌨️ 收藏夹能**收藏快捷键**，打关键词就按下一组键；📦 解压就用的**便携软件也能搜到**，应用可以**起别名**（#505）；⭐ 拖文件时的圆盘上拖到“收藏”就收藏（#505）。
-- 📂 “打开”“另存为”旁的搜索框**默认又搜整个电脑**，“当前文件夹优先”改成可选（#507）。
-- 🛠️ **修复** 鼠标手势的 `Ctrl+↑` 这类组合键在 WPS 里不灵，手势还能写自己的提示文字（#472）；“内容”里图片行 `Ctrl+C` 复制的是文字而不是图片（#448）；独占全屏游戏里剪贴板面板一闪就收起（#452）。
-
-详见 [0.53.0 发布说明](docs/release-notes/v0.53.0.md)。
-
-**0.52.0**
-
-- 📂 “打开”“另存为”旁的搜索框**先列出对话框所在文件夹里的**，再列其他位置；💤 保持唤醒可以设成**合上盖子也不睡眠**（#503）。
-- 🧠 **设置窗口少占内存**，关掉后内存真的还回去；Windows 内存紧张时闲着的 Win顺 也让出内存（#500）。
-- 🛠️ **改进** 索引服务装不上时给的修复命令改对了（#504）；品牌色彩、轻拟物质感在 125% 下光标不见了（#501）；模糊匹配时猜中的收藏不再排最前；在文件夹里搜到 `pwsh.exe` 按 `Enter` 也开在这个文件夹（#430）。
-
-详见 [0.52.0 发布说明](docs/release-notes/v0.52.0.md)；以往版本见 [Releases](https://github.com/LingCore/WinShun/releases)。
+详见 [0.54.0 发布说明](docs/release-notes/v0.54.0.md)；以往版本见 [Releases](https://github.com/LingCore/WinShun/releases)。
 
 ### 常见问题
 
@@ -281,7 +280,7 @@ Listary、PowerToys 的“查找鼠标”默认也用双击 Ctrl，关掉其中�
 - **匿名统计**：每天最多一次告诉 lcstp.com 这台电脑在用 Win顺，用来统计用户数。只发送电脑标识的单向哈希（不能还原，也对不上作者的其他软件）、版本号和 Windows 版本（设置 › 常规 › 发送匿名统计，可以关）。打开“拾穗计划”页时从 lcstp.com 取各个作品的用户数。
 - **下载更新**：你点“下载并安装”后，经第三方镜像或 GitHub 下载安装包，并用 SHA-256 校验。
 - **网站图标**：第一次显示某个网页搜索或书签时，取一次那个网站的图标。
-- **插件库**：打开设置里的“插件库”页、点“刷新”或安装插件时，取列表和插件；开着“自动更新”时每天检查一次已装插件有没有新版（可以关）。从旧版升级时，以前开着、现在不再随 Win顺 自带的插件（截图与录屏、翻译等）也从插件库取一次。
+- **插件库**：打开设置里的“插件库”页、点“刷新”或安装插件时，取列表和插件；开着“自动更新插件”时每天、Win顺 升级后和更新 Win顺 时检查已装插件有没有新版（可以关）。从旧版升级时，以前开着、现在不再随 Win顺 自带的插件（截图与录屏、翻译等）也从插件库取一次。
 - **识别模型**：你选择下载时（图片文字识别的增强模型、公式识别模型），从 GitHub、ModelScope 或 Hugging Face（先走国内镜像）下载，并用 SHA-256 校验；图片只在本机识别，不上传。
 - **搜索建议**：在网站关键词后打字时，把这些字发给那个网站取搜索建议（不打关键词时一个字也不发，可以关）。
 - **你自己选的服务**：“按意思找”插件选了云服务时，把文档的文字发给你选的服务商；用“翻译”插件时，把要翻译的句子发给你填的翻译服务。
@@ -486,6 +485,21 @@ Standard and portable packages install enhanced text recognition on demand. Open
 
 ### What's new
 
+**0.57.0**
+
+- ⏸️ The content index can be **paused and picks up where it stopped**, or **built only while the PC is idle**; 🤖 **Local model** has more models to choose, and you can **chat with it in the browser or give its address to other programs**; 🌐 Translate and Search by meaning **use the local model in one click**, translating offline with no key.
+- 🛡️ The **index service installs** even where Program Files' or C:'s permissions were changed (#424 #426 #504); WinShun's own plugins **no longer ask one by one**, and Screenshot and recording updates by itself again.
+
+See the [0.57.0 release notes](docs/release-notes/v0.57.0.md).
+
+**0.56.0**
+
+- 📋 A **simple look** for the clipboard, showing only what was copied, as Windows' own does; 🔎 the **search syntax a click away** under ⓘ at the bottom right of the search box, examples that fill the box (#516); 💽 when nothing is found, **the disk that was not looked at is named** and can be searched on the spot.
+- 🧩 **Plugins update along with WinShun**, and a running one takes its new version while you are away; 🛡️ with WinShun run as administrator, **long screenshots auto-scroll and End process ends programs run as administrator** (#517); 🧮 formulas copied from formula recognition **look like formulas** in the clipboard history (#514).
+- 🛠️ **Fixed** freezing after a click; plugin favorites multiplying; a black block in long screenshots (#519); redactions changing each other (#521); a copied screenshot saved as .bmp coming out black (#497).
+
+See the [0.56.0 release notes](docs/release-notes/v0.56.0.md).
+
 **0.55.0**
 
 - ⭐ A plugin's everyday functions (translate a screenshot, pin, take a short break now, clear always-on-top…) can be **kept as favorites like apps**, a click away with no hotkey to remember.
@@ -500,23 +514,7 @@ See the [0.55.0 release notes](docs/release-notes/v0.55.0.md).
 - 🗄️ **Choose what to restore** from a backup, and **back up the plugins' passwords and keys**, encrypted; ☁️ Cloud backup lists, restores, saves and removes the cloud's backups from the search box (#502); 🌐 Translate starts with **Zhipu GLM's free model**, a free key away.
 - 🛠️ **Fixed** the screen going soft the moment a capture began at scales such as 150 % (#510).
 
-See the [0.54.0 release notes](docs/release-notes/v0.54.0.md).
-
-**0.53.0**
-
-- ⌨️ Favorites can hold **key combinations pressed by a keyword**; 📦 **portable programs** you only unzipped are found too, and apps take **aliases** (#505); ⭐ drop files on Favorite in the drop pie to add them (#505).
-- 📂 The bar beside Open and Save As **searches the whole PC again by default**; current folder first is a choice now (#507).
-- 🛠️ **Fixed** gesture combinations such as `Ctrl+Up` in WPS, and gestures can have hint text of their own (#472); `Ctrl+C` on a picture row in Content copied text, not the picture (#448); the clipboard panel over a full-screen game went at once (#452).
-
-See the [0.53.0 release notes](docs/release-notes/v0.53.0.md).
-
-**0.52.0**
-
-- 📂 The bar beside Open and Save As **lists the dialog's folder first**, then everywhere else; 💤 keep awake can **ignore a closed lid** (#503).
-- 🧠 **The settings window takes less memory** and really gives it back when closed; an idle WinShun gives memory back while Windows is short of it (#500).
-- 🛠️ **Improved** the commands offered when the index service cannot be installed now fix it (#504); the caret shows again in Brand colours and Soft tactile at 125 % (#501); a favorite only guessed by fuzzy matching is not put first; `Enter` on `pwsh.exe` found while typing in a folder opens it there (#430).
-
-See the [0.52.0 release notes](docs/release-notes/v0.52.0.md); earlier versions are on [Releases](https://github.com/LingCore/WinShun/releases).
+See the [0.54.0 release notes](docs/release-notes/v0.54.0.md); earlier versions are on [Releases](https://github.com/LingCore/WinShun/releases).
 
 ### FAQ
 
@@ -565,7 +563,7 @@ Free and MIT-licensed. Your files and index are never uploaded; the index and hi
 - **for anonymous usage statistics**: at most once a day it tells lcstp.com that this PC uses WinShun, to count the users. It sends a one-way hash of the computer's ID (it cannot be reversed or matched with the author's other apps), the version and the Windows version (Settings › General › Send anonymous statistics; you can turn it off). The 拾穗计划 (Gleaning) page fetches each work's number of users from lcstp.com when it opens;
 - **to download an update** when you click “Download and install”, through third-party mirrors or GitHub, checked against its SHA-256;
 - **for site icons**: once, the first time a web search site or bookmark is shown;
-- **for the plugin library**: when you open its page in the settings, press Refresh or install a plugin, and once a day to check installed plugins for updates while Automatic updates is on (you can turn it off). After an upgrade, plugins you had on that no longer come with WinShun (Screenshot and recording, Translate and others) are fetched from it once;
+- **for the plugin library**: when you open its page in the settings, press Refresh or install a plugin, and to check installed plugins for updates once a day, after WinShun was upgraded and when you update WinShun, while Update plugins automatically is on (you can turn it off). After an upgrade, plugins you had on that no longer come with WinShun (Screenshot and recording, Translate and others) are fetched from it once;
 - **for recognition models**: when you choose to download one (the larger text recognition models, formula recognition), from GitHub, ModelScope or Hugging Face (its mirror in China first), checked against its SHA-256; pictures are read on your PC and never uploaded;
 - **for search suggestions**: what you type after a site keyword goes to that site (nothing is sent without a site keyword; you can turn this off);
 - **for services you choose**: document text to the cloud service picked for Search by meaning, and sentences to the translation service entered in Translate.

@@ -475,8 +475,12 @@
         <translation>Show exact time for older dates</translation>
     </message>
     <message>
-        <source>自动更新</source>
-        <translation>Automatic updates</translation>
+        <source>自动检查更新</source>
+        <translation>Check for updates automatically</translation>
+    </message>
+    <message>
+        <source>自动更新插件</source>
+        <translation>Update plugins automatically</translation>
     </message>
     <message>
         <source>在桌面上直接打字搜索</source>
@@ -1251,6 +1255,14 @@
         <translation>Build a content index</translation>
     </message>
     <message>
+        <source>暂停建立内容索引</source>
+        <translation>Pause building the content index</translation>
+    </message>
+    <message>
+        <source>只在电脑空闲时建立索引</source>
+        <translation>Build the index only when the computer is idle</translation>
+    </message>
+    <message>
         <source>文本和日志的大小上限</source>
         <translation>Size limit for text and logs</translation>
     </message>
@@ -1437,6 +1449,10 @@
     <message>
         <source>对话框搜索栏进入即直达</source>
         <translation>Enter the dialog search bar in letter jump</translation>
+    </message>
+    <message>
+        <source>简洁样式</source>
+        <translation>Simple look</translation>
     </message>
     <message>
         <source>输入光标旁</source>
@@ -3689,7 +3705,7 @@
         <translation>Press Shift+Tab to search names instead, Esc to clear the words after the keyword</translation>
     </message>
     <message>
-        <source>文件名和 %1的内容里都没有</source>
+        <source>文件名、%1的内容里都没有</source>
         <translation>Not in file names, nor in %1</translation>
     </message>
     <message>
@@ -3848,7 +3864,7 @@
     </message>
     <message>
         <source>插件库里的版本要更新的 Win顺</source>
-        <translation>The library&apos;s version needs a newer Win顺</translation>
+        <translation>The library&apos;s version needs a newer WinShun</translation>
     </message>
     <message>
         <source>插件包太大</source>
@@ -4442,8 +4458,8 @@
         <translation>Update to %1</translation>
     </message>
     <message>
-        <source>新版本已经下载好。现在更新会先停一下这个插件；不点的话，下次启动 Win顺 时自动换上</source>
-        <translation>The new version is downloaded. Updating now stops this plugin for a moment; otherwise it is put in place the next time WinShun starts</translation>
+        <source>新版本已经下载好。现在更新会先停一下这个插件；不点的话，等你离开电脑、它闲着时自动换上</source>
+        <translation>The new version is downloaded. Updating now stops this plugin for a moment; otherwise it is put in place while you are away and it is idle</translation>
     </message>
     <message>
         <source>随包</source>
@@ -4782,8 +4798,8 @@ Installing first renames it to %2, left beside the plugin; no file is deleted.</
         <translation>Installed</translation>
     </message>
     <message>
-        <source>%1 已经下载好。现在更新会先停一下这个插件；不点的话，下次启动 Win顺 时自动换上</source>
-        <translation>%1 is downloaded. Updating now stops this plugin for a moment; otherwise it is put in place the next time WinShun starts</translation>
+        <source>%1 已经下载好。现在更新会先停一下这个插件；不点的话，等你离开电脑、它闲着时自动换上</source>
+        <translation>%1 is downloaded. Updating now stops this plugin for a moment; otherwise it is put in place while you are away and it is idle</translation>
     </message>
     <message>
         <source>现在装的是 %1</source>
@@ -4980,8 +4996,8 @@ Installing first renames it to %2, left beside the plugin; no file is deleted.</
 <context>
     <name>PluginNotesDialog</name>
     <message>
-        <source>%1 的更新内容 · 已经下载好，下次启动 Win顺 时换上</source>
-        <translation>What&apos;s new in %1 · Downloaded, takes effect the next time WinShun starts</translation>
+        <source>%1 的更新内容 · 已经下载好，等你离开电脑时自动换上</source>
+        <translation>What&apos;s new in %1 · Downloaded, put in place while you are away</translation>
     </message>
     <message>
         <source>%1 的更新内容 · 现在装的是 %2</source>
@@ -5081,8 +5097,8 @@ Installing first renames it to %2, left beside the plugin; no file is deleted.</
         <translation>Update now</translation>
     </message>
     <message>
-        <source>新版本已经下载好。现在更新会先停一下这个插件；不点的话，下次启动 Win顺 时自动换上</source>
-        <translation>The new version is downloaded. Updating now stops this plugin for a moment; otherwise it is put in place the next time WinShun starts</translation>
+        <source>新版本已经下载好。现在更新会先停一下这个插件；不点的话，等你离开电脑、它闲着时自动换上</source>
+        <translation>The new version is downloaded. Updating now stops this plugin for a moment; otherwise it is put in place while you are away and it is idle</translation>
     </message>
     <message>
         <source>详情</source>
@@ -5183,8 +5199,8 @@ Installing first renames it to %2, left beside the plugin; no file is deleted.</
         <translation>Updates that need new permissions ask you first.</translation>
     </message>
     <message>
-        <source>自动更新已关，新版本等你点更新。</source>
-        <translation>Automatic updates are off; click to update when you are ready.</translation>
+        <source>自动更新插件已关，新版本等你点更新。</source>
+        <translation>Automatic plugin updates are off; click to update when you are ready.</translation>
     </message>
     <message>
         <source>正在更新插件…</source>
@@ -5374,7 +5390,7 @@ Installing first renames it to %2, left beside the plugin; no file is deleted.</
     </message>
     <message>
         <source>插件给搜索框加关键字命令，结果混进列表。它们用你的普通权限（要跟随 Win顺 管理员权限的，权限里会写明）；启用前会先列出权限，由你决定是否开启。</source>
-        <translation>Plugins add keyword commands to the search box and mix their results into the list. They run with your normal rights (one that follows Win顺&apos;s administrator rights says so in its permissions); review the permissions and choose which ones to enable.</translation>
+        <translation>Plugins add keyword commands to the search box and mix their results into the list. They run with your normal rights (one that follows WinShun&apos;s administrator rights says so in its permissions); review the permissions and choose which ones to enable.</translation>
     </message>
     <message>
         <source>收起</source>
@@ -6020,6 +6036,173 @@ Double-click grip: expand/collapse search panel</translation>
     </message>
 </context>
 <context>
+    <name>SearchSyntax</name>
+    <message>
+        <source>只要这些扩展名的文件</source>
+        <translation>Only files with these extensions</translation>
+    </message>
+    <message>
+        <source>只看“%1”这类文件</source>
+        <translation>Only files of the type “%1”</translation>
+    </message>
+    <message>
+        <source>名字</source>
+        <comment>search syntax</comment>
+        <translation>Name</translation>
+    </message>
+    <message>
+        <source>报告 2024</source>
+        <comment>search syntax example</comment>
+        <translation>report 2024</translation>
+    </message>
+    <message>
+        <source>几个词都要有，顺序不限</source>
+        <translation>All of the words, in any order</translation>
+    </message>
+    <message>
+        <source>拼音首字母或全拼：找“年度报告”</source>
+        <translation>Pinyin initials or in full: finds “年度报告”</translation>
+    </message>
+    <message>
+        <source>&quot;年度 报告&quot;</source>
+        <comment>search syntax example</comment>
+        <translation>&quot;annual report&quot;</translation>
+    </message>
+    <message>
+        <source>引号里的当成一个整体</source>
+        <translation>What is in quotes, as one</translation>
+    </message>
+    <message>
+        <source>报告 | 总结</source>
+        <comment>search syntax example</comment>
+        <translation>report | summary</translation>
+    </message>
+    <message>
+        <source>有其中一个就行（| 两边要有空格）</source>
+        <translation>Either of them (spaces around the |)</translation>
+    </message>
+    <message>
+        <source>!草稿</source>
+        <comment>search syntax example</comment>
+        <translation>!draft</translation>
+    </message>
+    <message>
+        <source>不要名字里有这个词的</source>
+        <translation>Not with this word in the name</translation>
+    </message>
+    <message>
+        <source>通配符：* 任意多个字，? 一个字</source>
+        <translation>Wildcards: * any characters, ? one</translation>
+    </message>
+    <message>
+        <source>名字以它开头</source>
+        <translation>The name starts with it</translation>
+    </message>
+    <message>
+        <source>名字以它结尾</source>
+        <translation>The name ends with it</translation>
+    </message>
+    <message>
+        <source>按正则表达式匹配名字</source>
+        <translation>The name matches a regular expression</translation>
+    </message>
+    <message>
+        <source>跳着字找：rpt 找 Report</source>
+        <translation>Letters in order, gaps allowed: rpt finds Report</translation>
+    </message>
+    <message>
+        <source>文件里的字（“内容”范围）</source>
+        <translation>Words in files (the Content scope)</translation>
+    </message>
+    <message>
+        <source>合同 ext:docx</source>
+        <comment>search syntax example</comment>
+        <translation>contract ext:docx</translation>
+    </message>
+    <message>
+        <source>只在这类文件里找这些字</source>
+        <translation>The words, only in files of this kind</translation>
+    </message>
+    <message>
+        <source>合同 财务/</source>
+        <comment>search syntax example</comment>
+        <translation>contract finance/</translation>
+    </message>
+    <message>
+        <source>只在叫这个名字的文件夹里找</source>
+        <translation>Only in folders of this name</translation>
+    </message>
+    <message>
+        <source>位置</source>
+        <comment>search syntax</comment>
+        <translation>Location</translation>
+    </message>
+    <message>
+        <source>在名字带“项目”的文件夹里找</source>
+        <translation>In folders with “project” in their name</translation>
+    </message>
+    <message>
+        <source>项目</source>
+        <comment>search syntax example</comment>
+        <translation>project</translation>
+    </message>
+    <message>
+        <source>不要这个文件夹里的</source>
+        <translation>Not in this folder</translation>
+    </message>
+    <message>
+        <source>按 Enter 进去，再打字在里面找</source>
+        <translation>Enter goes in, then type to search it</translation>
+    </message>
+    <message>
+        <source>类型</source>
+        <comment>search syntax</comment>
+        <translation>Type</translation>
+    </message>
+    <message>
+        <source>大小</source>
+        <comment>search syntax</comment>
+        <translation>Size</translation>
+    </message>
+    <message>
+        <source>大于 10 MB（也能写 &lt;、&gt;=、&lt;=）</source>
+        <translation>Over 10 MB (also &lt;, &gt;=, &lt;=)</translation>
+    </message>
+    <message>
+        <source>1 MB 到 5 MB 之间</source>
+        <translation>Between 1 MB and 5 MB</translation>
+    </message>
+    <message>
+        <source>Everything 的大小档（tiny 到 gigantic）</source>
+        <translation>Everything&apos;s size classes (tiny to gigantic)</translation>
+    </message>
+    <message>
+        <source>修改时间</source>
+        <comment>search syntax</comment>
+        <translation>Date modified</translation>
+    </message>
+    <message>
+        <source>今天改过的（yesterday 昨天）</source>
+        <translation>Changed today (or yesterday)</translation>
+    </message>
+    <message>
+        <source>本周（thismonth 本月，thisyear 今年）</source>
+        <translation>This week (or thismonth, thisyear)</translation>
+    </message>
+    <message>
+        <source>最近 7 天（w 星期，m 月，y 年）</source>
+        <translation>The last 7 days (w weeks, m months, y years)</translation>
+    </message>
+    <message>
+        <source>%1 年 1 月</source>
+        <translation>January %1</translation>
+    </message>
+    <message>
+        <source>1 月到 3 月（&gt; 之后，&lt; 之前）</source>
+        <translation>January to March (&gt; after, &lt; before)</translation>
+    </message>
+</context>
+<context>
     <name>SettingRow</name>
     <message>
         <source>打开后可以设置：%1</source>
@@ -6282,6 +6465,10 @@ Double-click grip: expand/collapse search panel</translation>
         <translation>General › Storage</translation>
     </message>
     <message>
+        <source>关掉后打字不再搜索；方向键、Enter 和快捷键照常</source>
+        <translation>Off: typing searches nothing; arrows, Enter and shortcuts work as ever</translation>
+    </message>
+    <message>
         <source>未开启 · 轻按修饰键后按字母直接粘贴（含第九条以后），启动器和剪贴板共用</source>
         <translation>Off · Tap a modifier key to paste any row by letter (including past row 9); shared with launcher</translation>
     </message>
@@ -6440,16 +6627,28 @@ Double-click grip: expand/collapse search panel</translation>
         </translation>
     </message>
     <message>
-        <source>自动更新</source>
-        <translation>Automatic updates</translation>
+        <source>自动检查更新</source>
+        <translation>Check for updates automatically</translation>
     </message>
     <message>
-        <source>升级;新版本;插件;update;plugin</source>
-        <translation>upgrade;new version;plugin;update</translation>
+        <source>自动更新;升级;新版本;提醒;update</source>
+        <translation>automatic updates;upgrade;new version;reminder;update</translation>
     </message>
     <message>
-        <source>启动后和每隔 10 分钟检查 Win顺 新版本，在托盘提示；插件每天检查一次，不要新权限的更新自动安装</source>
-        <translation>Checks for new versions of WinShun at startup and every 10 minutes and shows them in the tray; checks plugins daily and installs updates that need no new permissions</translation>
+        <source>启动后和每隔 10 分钟检查 Win顺 新版本，在托盘提示</source>
+        <translation>Checks for new versions of WinShun at startup and every 10 minutes and shows them in the tray</translation>
+    </message>
+    <message>
+        <source>自动更新插件</source>
+        <translation>Update plugins automatically</translation>
+    </message>
+    <message>
+        <source>自动更新;升级;新版本;插件;update;plugin</source>
+        <translation>automatic updates;upgrade;new version;plugin;update</translation>
+    </message>
+    <message>
+        <source>不要新权限的插件更新自动装上，Win顺 更新时一起更新；正在用的插件，等你离开电脑时再换</source>
+        <translation>Plugin updates that need no new permissions install by themselves, and come along when WinShun updates; a plugin in use is switched while you are away</translation>
     </message>
     <message>
         <source>在桌面上直接打字搜索</source>
@@ -6461,7 +6660,7 @@ Double-click grip: expand/collapse search panel</translation>
     </message>
     <message>
         <source>点一下桌面后直接打字，即可用 Win顺 搜索整台电脑</source>
-        <translation>Click the desktop and just type: Win顺 searches the whole PC</translation>
+        <translation>Click the desktop and just type: WinShun searches the whole PC</translation>
     </message>
     <message>
         <source>代替桌面自带的“按首字母跳到图标”；重命名图标时不受影响</source>
@@ -7524,8 +7723,12 @@ Double-click grip: expand/collapse search panel</translation>
         <translation>size;limit;file size;MB</translation>
     </message>
     <message>
-        <source>索引;加速;index</source>
-        <translation>index;faster;speed</translation>
+        <source>索引;加速;暂停;继续;发热;index;pause</source>
+        <translation>index;faster;speed;pause;resume;hot</translation>
+    </message>
+    <message>
+        <source>空闲;闲时;发热;风扇;笔记本;卡顿;idle</source>
+        <translation>idle;spare time;hot;fan;laptop;slow;away</translation>
     </message>
     <message>
         <source>网址;网页;搜索引擎;书签;添加;url</source>
@@ -8757,8 +8960,24 @@ Double-click grip: expand/collapse search panel</translation>
         <translation>You can set “Search” to “Hide” in taskbar settings</translation>
     </message>
     <message>
-        <source>在后台记下文件里的文字，搜索快得多。只用于 NTFS 磁盘，约占一两百 MB</source>
-        <translation>Notes the text in files in the background, which makes searches much faster. NTFS disks only; takes about 100–200 MB</translation>
+        <source>在后台记下文件里的文字，搜索快得多。只用于 NTFS 磁盘，约占一两百 MB。关掉会清空索引；建立时可以暂停，之后接着读</source>
+        <translation>Notes the text in files in the background, which makes searches much faster. NTFS disks only; takes about 100–200 MB. Turning it off clears the index; while it is being built you can pause it and carry on later</translation>
+    </message>
+    <message>
+        <source>只在电脑空闲时建立索引</source>
+        <translation>Build the index only when the computer is idle</translation>
+    </message>
+    <message>
+        <source>大批文件留到几分钟没用电脑、接着电源时再读，一用电脑就停下；改过的少量文件照常更新。适合容易发热的笔记本</source>
+        <translation>Large batches of files wait until the computer has been unused for a few minutes and is plugged in, and stop as soon as you use it; the few files you change are still updated as usual. Handy for laptops that run hot</translation>
+    </message>
+    <message>
+        <source>暂停</source>
+        <translation>Pause</translation>
+    </message>
+    <message>
+        <source>继续</source>
+        <translation>Resume</translation>
     </message>
     <message>
         <source>在搜索框按 Tab、Shift+Tab 切换“全部”“文件”“内容”；Ctrl+Tab 在“文件”里切换文件类型，在“内容”里切换文件夹。</source>
@@ -9481,6 +9700,23 @@ Double-click grip: expand/collapse search panel</translation>
         <translation>List</translation>
     </message>
     <message>
+        <source>搜索语法</source>
+        <translation>Search syntax</translation>
+    </message>
+    <message>
+        <source>搜索语法 · %1</source>
+        <translation>Search syntax · %1</translation>
+    </message>
+    <message>
+        <source>搜索框、搜索面板和快捷筛选里都能这样写，几种条件可以写在一起，比如 %1。搜索框底栏的 ⓘ 里也有这张表，点一下例子就加到搜索框里。</source>
+        <translation>Write these in the search box, the search panel and quick filters, several together, as %1. The ⓘ in the search box&apos;s footer has this table too: a click on an example adds it to the search box.</translation>
+    </message>
+    <message>
+        <source>报告 ext:docx dm:7d</source>
+        <comment>search syntax example</comment>
+        <translation>report ext:docx dm:7d</translation>
+    </message>
+    <message>
         <source>输入或粘贴文件夹路径，例如 %1 或 %2</source>
         <translation>Type or paste a folder path, e.g. %1 or %2</translation>
     </message>
@@ -9667,6 +9903,22 @@ Double-click grip: expand/collapse search panel</translation>
     <message>
         <source>连着复制同样的内容也各记一条。只有半秒内的重复才算同一次复制（有的程序复制一次会写两遍剪贴板）。从剪贴板里粘贴出去不算复制，不会多出一条</source>
         <translation>Copying the same content twice in a row adds an entry each time. Only a repeat within half a second counts as the same copy (some programs write the clipboard twice for one copy). Pasting from the clipboard is not a copy and adds no entry</translation>
+    </message>
+    <message>
+        <source>简洁样式</source>
+        <translation>Simple look</translation>
+    </message>
+    <message>
+        <source>简洁;简单;干净;精简;极简;隐藏;按钮;图标;来源;时间;底部;提示栏;文件名;Windows 11;Win11;minimal;clean</source>
+        <translation>simple;plain;clean;minimal;hide;buttons;icons;source;time;footer;hint bar;file name;Windows 11;Win11;minimal;clean</translation>
+    </message>
+    <message>
+        <source>像 Windows 自带的剪贴板，每条只显示复制的内容：不显示类型图标、来源和时间、截图标记和图片的名字，收起窗口顶上的按钮和底部提示栏</source>
+        <translation>As Windows&apos; own clipboard: each entry shows only what was copied, without type icons, source and time, screenshot tags or picture names; the buttons at the top and the hint bar at the bottom are put away</translation>
+    </message>
+    <message>
+        <source>钉住 Ctrl+T、预览 Alt+P、查找分组 Ctrl+G 照常能用；有提示或选了多条时底部栏才出现。想让图片和文字一样高，把“图片缩略图”设为“小”</source>
+        <translation>Pin (Ctrl+T), preview (Alt+P) and find a group (Ctrl+G) work as ever; the bottom bar shows only for a message or several picked entries. For pictures as high as words, set “Picture thumbnails” to “Small”</translation>
     </message>
     <message>
         <source>剪贴板大小</source>
@@ -10872,6 +11124,18 @@ Double-click grip: expand/collapse search panel</translation>
         <source>全部快捷键…</source>
         <translation>All shortcuts…</translation>
     </message>
+    <message>
+        <source>快捷键</source>
+        <translation>Shortcuts</translation>
+    </message>
+    <message>
+        <source>把常用条件存成快捷筛选…</source>
+        <translation>Save the conditions you use as a quick filter…</translation>
+    </message>
+    <message>
+        <source>搜索语法</source>
+        <translation>Search syntax</translation>
+    </message>
 </context>
 <context>
     <name>Shortcuts</name>
@@ -11124,6 +11388,13 @@ Double-click grip: expand/collapse search panel</translation>
     </message>
 </context>
 <context>
+    <name>SyntaxSheet</name>
+    <message>
+        <source>点一下例子，就加到搜索框里</source>
+        <translation>Click an example to add it to the search box</translation>
+    </message>
+</context>
+<context>
     <name>ToggleSwitch</name>
     <message>
         <source>自定义</source>
@@ -11337,6 +11608,10 @@ Double-click grip: expand/collapse search panel</translation>
     <message>
         <source>正在校验安装包…</source>
         <translation>Checking the package…</translation>
+    </message>
+    <message>
+        <source>正在下载插件的新版本，好了就安装，插件和 Win顺 一起换上…</source>
+        <translation>Downloading the plugins&apos; new versions; then installing, so plugins and WinShun switch together…</translation>
     </message>
     <message>
         <source>Win顺 马上关闭，Scoop 在新打开的窗口里更新，完成后自动重新打开。</source>
@@ -11749,6 +12024,10 @@ Double-click grip: expand/collapse search panel</translation>
         <translation>Starts building as soon as the file index is ready</translation>
     </message>
     <message>
+        <source>没有能建立内容索引的磁盘：只收录 NTFS 磁盘，而且要用索引服务或管理员身份来读（磁盘 → 索引方式）</source>
+        <translation>No drive can be content-indexed: only NTFS drives are, read through the index service or as administrator (Drives → Index access)</translation>
+    </message>
+    <message>
         <source>Windows 没能打开它。请稍后再试，或按 Ctrl+Shift+Enter 以管理员身份运行。</source>
         <translation>Windows could not open it. Try again later, or press Ctrl+Shift+Enter to run it as administrator.</translation>
     </message>
@@ -11773,6 +12052,43 @@ Double-click grip: expand/collapse search panel</translation>
             <numerusform>; %Ln changed file will be updated shortly</numerusform>
             <numerusform>; %Ln changed files will be updated shortly</numerusform>
         </translation>
+    </message>
+    <message numerus="yes">
+        <source>已暂停，已收录 %Ln 个文件</source>
+        <translation>
+            <numerusform>Paused, %Ln file indexed</numerusform>
+            <numerusform>Paused, %Ln files indexed</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>已收录 %Ln 个文件，还有 %1 个等电脑空闲时读</source>
+        <translation>
+            <numerusform>%Ln file indexed, %1 more to read when the computer is idle</numerusform>
+            <numerusform>%Ln files indexed, %1 more to read when the computer is idle</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>，还有 %1 个没读</source>
+        <translation>, %1 still to read</translation>
+    </message>
+    <message numerus="yes">
+        <source>；%Ln 个文件有改动，继续后更新</source>
+        <translation>
+            <numerusform>; %Ln changed file will be updated once resumed</numerusform>
+            <numerusform>; %Ln changed files will be updated once resumed</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>暂停建立内容索引</source>
+        <translation>Pause building the content index</translation>
+    </message>
+    <message>
+        <source>已暂停建立内容索引</source>
+        <translation>Content indexing paused</translation>
+    </message>
+    <message>
+        <source>已收录的文件会留着，在托盘菜单或设置里继续，就从停下的地方接着读。</source>
+        <translation>The files indexed so far are kept. Resume from the tray menu or the settings to carry on from where it stopped.</translation>
     </message>
     <message>
         <source>%1 可以搜索了</source>
@@ -12029,27 +12345,27 @@ Double-click grip: expand/collapse search panel</translation>
     </message>
     <message>
         <source>它在最前面时，Win顺 收不到%1，可以改按 %2。点这里去装上索引服务，%1 就也能用了。</source>
-        <translation>While it is in front, %1 does not reach Win顺; press %2 instead. Click to install the index service, and %1 works there too.</translation>
+        <translation>While it is in front, %1 does not reach WinShun; press %2 instead. Click to install the index service, and %1 works there too.</translation>
     </message>
     <message>
         <source>它在最前面时，Win顺 收不到%1，可以改按 %2。点这里去更新索引服务，%1 就也能用了。</source>
-        <translation>While it is in front, %1 does not reach Win顺; press %2 instead. Click to update the index service, and %1 works there too.</translation>
+        <translation>While it is in front, %1 does not reach WinShun; press %2 instead. Click to update the index service, and %1 works there too.</translation>
     </message>
     <message>
         <source>它在最前面时，Win顺 收不到%1，请改按 %2。</source>
-        <translation>While it is in front, %1 does not reach Win顺; press %2 instead.</translation>
+        <translation>While it is in front, %1 does not reach WinShun; press %2 instead.</translation>
     </message>
     <message>
         <source>它在最前面时，Win顺 收不到%1。点这里去装上索引服务就好；也可以在设置里加一个快捷键。</source>
-        <translation>While it is in front, %1 does not reach Win顺. Click to install the index service, which fixes it; or add a shortcut in the settings.</translation>
+        <translation>While it is in front, %1 does not reach WinShun. Click to install the index service, which fixes it; or add a shortcut in the settings.</translation>
     </message>
     <message>
         <source>它在最前面时，Win顺 收不到%1。点这里去更新索引服务就好；也可以在设置里加一个快捷键。</source>
-        <translation>While it is in front, %1 does not reach Win顺. Click to update the index service, which fixes it; or add a shortcut in the settings.</translation>
+        <translation>While it is in front, %1 does not reach WinShun. Click to update the index service, which fixes it; or add a shortcut in the settings.</translation>
     </message>
     <message>
         <source>它在最前面时，Win顺 收不到%1。点这里设一个快捷键（比如 Alt+Space），在它前面也能用。</source>
-        <translation>While it is in front, %1 does not reach Win顺. Click to set a shortcut (Alt+Space, say); that works in front of it too.</translation>
+        <translation>While it is in front, %1 does not reach WinShun. Click to set a shortcut (Alt+Space, say); that works in front of it too.</translation>
     </message>
     <message>
         <source>“%1”以管理员身份运行</source>
@@ -12200,6 +12516,10 @@ Double-click grip: expand/collapse search panel</translation>
         <translation>“%1” kept crashing and was turned off. See plugins.log.</translation>
     </message>
     <message>
+        <source>“%1” 启动不了，已停用：%2</source>
+        <translation>“%1” could not start and was turned off: %2</translation>
+    </message>
+    <message>
         <source>已重新加载 %1</source>
         <translation>Reloaded %1</translation>
     </message>
@@ -12209,7 +12529,7 @@ Double-click grip: expand/collapse search panel</translation>
     </message>
     <message>
         <source>%1 不再随 Win顺 自带，已经从插件库为你装上，设置照旧。</source>
-        <translation>%1 no longer comes with Win顺. It was installed for you from the plugin library, with your settings as they were.</translation>
+        <translation>%1 no longer comes with WinShun. It was installed for you from the plugin library, with your settings as they were.</translation>
     </message>
     <message>
         <source>Win顺 设置</source>
@@ -12245,11 +12565,11 @@ Double-click grip: expand/collapse search panel</translation>
     </message>
     <message>
         <source>Windows 不让 Win顺 用 Win+V，未修改</source>
-        <translation>Windows would not let Win顺 have Win+V, not changed</translation>
+        <translation>Windows would not let WinShun have Win+V, not changed</translation>
     </message>
     <message>
         <source>Windows 不让 Win顺 用 Win+S，未修改</source>
-        <translation>Windows would not let Win顺 have Win+S, not changed</translation>
+        <translation>Windows would not let WinShun have Win+S, not changed</translation>
     </message>
     <message>
         <source>没能把 Win+V 还给 Windows，未修改</source>
@@ -12845,6 +13165,22 @@ Double-click grip: expand/collapse search panel</translation>
     <message>
         <source>已不存在</source>
         <translation>gone</translation>
+    </message>
+    <message>
+        <source>LaTeX 公式</source>
+        <translation>LaTeX equation</translation>
+    </message>
+    <message>
+        <source>Markdown 公式</source>
+        <translation>Markdown equation</translation>
+    </message>
+    <message>
+        <source>Word 公式</source>
+        <translation>Word equation</translation>
+    </message>
+    <message>
+        <source>Typst 公式</source>
+        <translation>Typst equation</translation>
     </message>
     <message>
         <source>固定</source>
@@ -13903,7 +14239,7 @@ Content index: %5</translation>
     </message>
     <message>
         <source>这个窗口 Win顺 本来就认识，不用加规则</source>
-        <translation>Win顺 knows this window already: it needs no rule</translation>
+        <translation>WinShun knows this window already: it needs no rule</translation>
     </message>
     <message>
         <source>这个窗口里没找到能填路径的输入框（它可能是管理员权限的程序，或不支持辅助功能）</source>
@@ -14980,6 +15316,11 @@ Content index: %5</translation>
         <translation>USB drive %1 is not indexed</translation>
     </message>
     <message>
+        <source>%1 盘没收录</source>
+        <comment>a disk of this computer, as D</comment>
+        <translation>Drive %1: is not indexed</translation>
+    </message>
+    <message>
         <source>U 盘 %1（%2）没收录</source>
         <translation>USB drive %1 (%2) is not indexed</translation>
     </message>
@@ -15321,10 +15662,6 @@ Content index: %5</translation>
     <message>
         <source> · 正在读 %1</source>
         <translation> · Reading %1</translation>
-    </message>
-    <message>
-        <source>正在搜索…</source>
-        <translation>Searching…</translation>
     </message>
     <message>
         <source>（%1 查看全部）</source>
@@ -16686,7 +17023,7 @@ Content index: %5</translation>
     </message>
     <message>
         <source>不运行自己的程序：Win顺 按它的清单打开网址、程序或文件夹，用你的普通权限，不是管理员</source>
-        <translation>Runs no program of its own: Win顺 opens the addresses, programs or folders its manifest names, with your normal rights, not as administrator</translation>
+        <translation>Runs no program of its own: WinShun opens the addresses, programs or folders its manifest names, with your normal rights, not as administrator</translation>
     </message>
     <message>
         <source>在严格沙箱里运行：低完整性，不是管理员，写不了你的文件（只能写它自己的数据文件夹）；内存上限 %1 MB</source>
@@ -16862,6 +17199,14 @@ Content index: %5</translation>
     <message>
         <source>连续崩溃，已停用：%1</source>
         <translation>Crashed repeatedly, turned off: %1</translation>
+    </message>
+    <message>
+        <source>启动不了，稍后再试：%1</source>
+        <translation>Could not start, trying again soon: %1</translation>
+    </message>
+    <message>
+        <source>启动不了，已停用：%1</source>
+        <translation>Could not start, turned off: %1</translation>
     </message>
     <message>
         <source>Win顺 的“%1”</source>
@@ -17101,15 +17446,15 @@ Content index: %5</translation>
     </message>
     <message>
         <source>以普通用户权限运行；Win顺 以管理员身份运行时例外（见下）；内存上限 %1 MB</source>
-        <translation>Runs with your normal rights, except while Win顺 runs as administrator (see below); memory limit %1 MB</translation>
+        <translation>Runs with your normal rights, except while WinShun runs as administrator (see below); memory limit %1 MB</translation>
     </message>
     <message>
         <source>Win顺 以管理员身份运行时，这个插件也以管理员身份运行，能操作以管理员身份打开的窗口</source>
-        <translation>While Win顺 runs as administrator, this plugin does too and can work with windows opened as administrator</translation>
+        <translation>While WinShun runs as administrator, this plugin does too and can work with windows opened as administrator</translation>
     </message>
     <message>
         <source>跟随 Win顺 的管理员权限</source>
-        <translation>Follow Win顺&apos;s administrator rights</translation>
+        <translation>Follow WinShun&apos;s administrator rights</translation>
     </message>
     <message>
         <source>以管理员身份运行</source>
@@ -17153,6 +17498,10 @@ Content index: %5</translation>
     <message>
         <source>没有等着更新的版本</source>
         <translation>No update is waiting</translation>
+    </message>
+    <message>
+        <source>Win顺 正在更新，重新打开时这个插件一起换上新版本</source>
+        <translation>WinShun is updating; this plugin switches to its new version when WinShun reopens</translation>
     </message>
     <message>
         <source>这个插件已经不在了</source>
@@ -18803,6 +19152,13 @@ Content index: %5</translation>
     <message>
         <source>设置、索引和剪贴板记录都还在。</source>
         <translation>Your settings, index and clipboard history are all still there.</translation>
+    </message>
+    <message numerus="yes">
+        <source>%n 个插件也一起更新了。设置、索引和剪贴板记录都还在。</source>
+        <translation>
+            <numerusform>%n plugin was updated along with it. Your settings, index and clipboard history are all still there.</numerusform>
+            <numerusform>%n plugins were updated along with it. Your settings, index and clipboard history are all still there.</numerusform>
+        </translation>
     </message>
     <message>
         <source>Win顺 没有更新到 %1</source>

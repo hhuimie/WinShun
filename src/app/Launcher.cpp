@@ -19,7 +19,6 @@
 #include "KeyChord.h"
 #include "Merge.h"
 #include "ZeroCode.h"
-#include "OpenPolicy.h"
 #include "PathText.h"
 #include "PictureFile.h"
 #include "Query.h"
@@ -36,6 +35,7 @@
 #include "DragPicture.h"
 #include "platform/DragOut.h"
 #include "platform/FileManagers.h"
+#include "platform/IniStore.h"
 #include "platform/Power.h"
 #include "platform/Shell.h"
 #include "platform/ShellContextMenu.h"
@@ -566,7 +566,7 @@ Launcher::Launcher(IndexService* index, AppCatalog* apps, SystemCatalog* places,
     connect(&m_results, &ResultModel::selectionChanged, this, syncPane);
     connect(m_contentPane.get(), &ContentPane::openRequested, this, [this](const QString& key, const QString& path, int line) {
         // A plugin's row (GitHub #202): its file, only as its own Enter
-        // would open it (held to the plugin's permissions, OpenPolicy).
+        // would open it (and only while the plugin is on).
         if (plugin::isPluginPath(key)) {
             const int row = m_results.indexOf(key);
             const SearchResult* r = m_results.at(row);
@@ -575,7 +575,7 @@ Launcher::Launcher(IndexService* index, AppCatalog* apps, SystemCatalog* places,
                 return;
             }
             if (!r || !r->isPlugin() || plugin::rowFile(*r->plugin).compare(path, Qt::CaseInsensitive) != 0
-                || !pluginOpenAllowed(r->plugin->pluginId, plugin::Open {plugin::Open::Kind::Path, path, {}, {}}))
+                || !pluginOpenAllowed(r->plugin->pluginId))
                 return;
         }
         remember(path, m_query);
@@ -670,7 +670,7 @@ Launcher::Launcher(IndexService* index, AppCatalog* apps, SystemCatalog* places,
     connect(this, &Launcher::folderChipsChanged, this, &Launcher::refreshKeyHints); // Tab: 换个文件夹, or none to go to
     connect(this, &Launcher::queryChanged, this, &Launcher::folderChipsChanged); // a folder typed, or no longer
     connect(this, &Launcher::scopeChanged, this, &Launcher::folderChipsChanged);
-    connect(m_engine, &SearchEngine::removableDrives, this, &Launcher::onRemovableDrives);
+    connect(m_engine, &SearchEngine::leftOutDrives, this, &Launcher::onLeftOutDrives);
     connect(m_engine, &SearchEngine::driveResults, this, &Launcher::onDriveResults);
     connect(m_engine, &SearchEngine::driveProgress, this, &Launcher::onDriveProgress);
     m_indexSettled = m_index->state() == IndexService::State::Ready && !m_index->isRefreshing();
@@ -1026,14 +1026,14 @@ void Launcher::rememberScope() const
         return;
     // By its tab: 文件夹 is under 文件 (which of the two, the strip's choice keeps: Search/FileType).
     const QString tab = m_scope == Content ? u"content"_s : m_scope == Apps ? u"apps"_s : m_scope == All ? u"all"_s : u"files"_s;
-    QSettings(m_stateFile, QSettings::IniFormat).setValue(u"Search/Scope"_s, tab);
+    ini::Store::of(m_stateFile).setValue(u"Search/Scope"_s, tab);
 }
 
 void Launcher::restoreScope()
 {
     if (m_stateFile.isEmpty())
         return;
-    const QString tab = QSettings(m_stateFile, QSettings::IniFormat).value(u"Search/Scope"_s).toString();
+    const QString tab = ini::Store::of(m_stateFile).value(u"Search/Scope"_s).toString();
     Scope scope = All;
     if (tab == u"content" && m_contentEnabled)
         scope = Content;
@@ -1391,6 +1391,13 @@ Launcher::OutsideTarget Launcher::outsideTarget() const
     return m_outside;
 }
 
+bool Launcher::searchesOneFolder() const
+{
+    if (m_panel && !m_folderFilter.isEmpty())
+        return true;
+    return !regexTerms() && !pathtext::splitTyped(searchText()).folder.isEmpty();
+}
+
 std::vector<const Launcher::ExcludedFolder*> Launcher::applicableExcludedFolders() const
 {
     std::vector<const ExcludedFolder*> result;
@@ -1507,8 +1514,9 @@ QVariantList Launcher::leftOutHints() const
         }
         outside = outsideTarget();
         const bool outsideOnDrive = !outside.folder.isEmpty()
-            && std::any_of(m_drives.cbegin(), m_drives.cend(),
-                [&](const RemovableDrive& drive) { return outside.folder.startsWith(drive.root, Qt::CaseInsensitive); });
+            && std::any_of(m_drives.cbegin(), m_drives.cend(), [&](const LeftOutDrive& drive) {
+                   return drive.removable && outside.folder.startsWith(drive.root, Qt::CaseInsensitive);
+               });
         if (outside.kind != OutsideTarget::Kind::None && !outsideOnDrive) {
             const QString walkKind = kFolderHint + outside.folder;
             switch (outside.kind) {
@@ -1546,6 +1554,35 @@ QVariantList Launcher::leftOutHints() const
                 add(kExcludedFoldersHint, text, tr("也搜这些"), kExcludedSettingsHint, tr("排除设置…"));
             }
         }
+        // Nothing found, and one of the computer's own disks is not in the
+        // index (unchecked in 搜索范围, no chosen folder is on it: GitHub #52,
+        // or excluded whole: #17): the file may well be there, and 没有找到
+        // alone would not say that it was not looked at. Not when a folder
+        // was asked for, nor under rows that came.
+        if (!onlyTypingFolder && noLocalResults && m_queryError.isEmpty() && outside.kind == OutsideTarget::Kind::None
+            && !searchesOneFolder()) {
+            for (const LeftOutDrive& drive : m_drives) {
+                if (drive.removable)
+                    continue; // offered below, whatever was found
+                const QString kind = kDriveHint + drive.root;
+                const QString text = tr("%1 盘没收录", "a disk of this computer, as D").arg(drive.root.left(1));
+                // Where it is kept from now on: the excluded folders, its box
+                // in 搜索范围, or the chosen folders, which take it whole.
+                const std::wstring root = drive.root.toStdWString();
+                const bool excluded = m_excludedCrawler && m_excludedCrawler->isExcludedDir(root, root);
+                const bool unchecked = m_selectedDrives && !m_selectedDrives->contains(drive.root, Qt::CaseInsensitive);
+                const bool addable = !excluded && !unchecked && m_foldersOnly;
+                const QString kind2 = excluded ? QString(kExcludedSettingsHint)
+                    : addable                  ? kAddFolderHint + drive.root + u'\\'
+                                               : QString(kScopeSettingsHint);
+                const QString action2 = excluded ? tr("排除设置…") : addable ? tr("加入索引") : tr("搜索范围…");
+                if (!m_hintsTaken.contains(kind))
+                    add(kind, text, tr("这次也搜它"), m_hintsTaken.contains(kind2) ? QString() : kind2,
+                        m_hintsTaken.contains(kind2) ? QString() : action2);
+                else if (!m_hintsTaken.contains(kind2))
+                    add(kind2, text, action2);
+            }
+        }
     }
     if (m_scope == All && m_scanComplete && !m_moreContent && m_leftOut.deferred > 0)
         add(kDeferredHint, tr("还有 %Ln 个文件未搜索内容", nullptr, m_leftOut.deferred), tr("搜索内容"));
@@ -1575,9 +1612,9 @@ QVariantList Launcher::leftOutHints() const
             add(kRemoteHint, tr("网络位置上还有 %Ln 个文件没建内容索引", nullptr, m_leftOut.remote), tr("设置…"));
     }
     if (m_scope != Content && !m_moreNames && !onlyTypingFolder) {
-        for (const RemovableDrive& drive : m_drives) {
+        for (const LeftOutDrive& drive : m_drives) {
             const QString kind = kDriveHint + drive.root;
-            if (m_hintsTaken.contains(kind))
+            if (!drive.removable || m_hintsTaken.contains(kind))
                 continue;
             add(kind,
                 drive.label.isEmpty() ? tr("U 盘 %1 没收录").arg(drive.root) : tr("U 盘 %1（%2）没收录").arg(drive.root, drive.label),
@@ -2051,7 +2088,7 @@ void Launcher::setSwitches(Switches* switches, const QString& stateFile)
     m_switchWaiting.clear();
     m_stateFile = stateFile;
     if (!stateFile.isEmpty()) {
-        const QString view = QSettings(stateFile, QSettings::IniFormat).value(u"Search/AppsView"_s).toString();
+        const QString view = ini::Store::of(stateFile).value(u"Search/AppsView"_s).toString();
         m_appsView = view == u"favorites" ? FavoriteApps
             : view == u"all"          ? AllApps
             : view == u"running"      ? RunningApps
@@ -2059,9 +2096,9 @@ void Launcher::setSwitches(Switches* switches, const QString& stateFile)
         emit appsViewChanged();
     }
     m_contentPane->loadPreferences(stateFile);
-    m_switchPageTold = !stateFile.isEmpty() && QSettings(stateFile, QSettings::IniFormat).value(u"Hints/SwitchPage"_s).toBool();
-    m_pinHintsTold = stateFile.isEmpty() ? kPinHints : QSettings(stateFile, QSettings::IniFormat).value(u"Hints/PinAfterOpen"_s).toInt();
-    m_previewWanted = !stateFile.isEmpty() && QSettings(stateFile, QSettings::IniFormat).value(u"Launcher/PreviewOpen"_s).toBool();
+    m_switchPageTold = !stateFile.isEmpty() && ini::Store::of(stateFile).value(u"Hints/SwitchPage"_s).toBool();
+    m_pinHintsTold = stateFile.isEmpty() ? kPinHints : ini::Store::of(stateFile).value(u"Hints/PinAfterOpen"_s).toInt();
+    m_previewWanted = !stateFile.isEmpty() && ini::Store::of(stateFile).value(u"Launcher/PreviewOpen"_s).toBool();
     m_results.setSwitches(switches);
     refreshKeyHints();
     scheduleAwakeTick();
@@ -2692,7 +2729,7 @@ void Launcher::setAppsView(AppsView view)
         return;
     m_appsView = view;
     if (!m_stateFile.isEmpty()) {
-        QSettings(m_stateFile, QSettings::IniFormat)
+        ini::Store::of(m_stateFile)
             .setValue(u"Search/AppsView"_s,
                 view == FavoriteApps ? u"favorites"_s
                 : view == AllApps   ? u"all"_s
@@ -3822,10 +3859,13 @@ void Launcher::onResults(quint64 id, const SearchResults& results, qint64 total,
     if (m_refresh) {
         // Likewise the plugins' rows, where they are: their new answer
         // rewrites them in place (plugin::Merge) instead of taking them
-        // out and putting them back.
+        // out and putting them back. Not a plugin's function kept in the
+        // favorites: that row is the search's, which gives it again (or no
+        // more, taken out of them); kept too, it was there once more at
+        // every reopening (feedback 2026-11-30: 局域网传输 tiles).
         for (int row = 0; row < m_results.count(); ++row) {
             const SearchResult* r = m_results.at(row);
-            if (r->isPlugin())
+            if (r->isPlugin() && !r->favorite)
                 rows.insert(std::min<qsizetype>(row, rows.size()), *r);
         }
         // Typed in a folder's window, one of the rows found elsewhere when it
@@ -4069,7 +4109,7 @@ void Launcher::onContentLeftOut(quint64 id, const ContentLeftOut& leftOut)
         m_leftOut.otherTypes = 0;
 }
 
-void Launcher::onRemovableDrives(quint64 id, const RemovableDrives& drives)
+void Launcher::onLeftOutDrives(quint64 id, const LeftOutDrives& drives)
 {
     if (id != m_nameRequestId || drives == m_drives)
         return;
@@ -4159,7 +4199,7 @@ void Launcher::setPanelSidebarVisible(bool visible)
     if (m_panelSidebarVisible == visible)
         return;
     m_panelSidebarVisible = visible;
-    QSettings(Settings::filePath(), QSettings::IniFormat).setValue(u"Panel/SidebarVisible"_s, visible);
+    ini::write(Settings::filePath(), [visible](QSettings& s) { s.setValue(u"Panel/SidebarVisible"_s, visible); });
     emit panelSidebarVisibleChanged();
 }
 
@@ -4168,7 +4208,7 @@ void Launcher::setPanelFiltersOnTop(bool top)
     if (m_panelFiltersOnTop == top)
         return;
     m_panelFiltersOnTop = top;
-    QSettings(Settings::filePath(), QSettings::IniFormat).setValue(u"Panel/FiltersOnTop"_s, top);
+    ini::write(Settings::filePath(), [top](QSettings& s) { s.setValue(u"Panel/FiltersOnTop"_s, top); });
     emit panelFiltersOnTopChanged();
 }
 
@@ -4192,7 +4232,7 @@ void Launcher::setPinHintsTold(int told)
         return;
     m_pinHintsTold = told;
     if (!m_stateFile.isEmpty())
-        QSettings(m_stateFile, QSettings::IniFormat).setValue(u"Hints/PinAfterOpen"_s, told);
+        ini::Store::of(m_stateFile).setValue(u"Hints/PinAfterOpen"_s, told);
 }
 
 // A file opened from here, and here again within the minute with the same
@@ -5924,10 +5964,10 @@ void Launcher::setPreview(FilePreview* preview)
     // Enlarged or not, as it was left (state.ini): a screen its own size is
     // too small on stays so.
     if (!m_stateFile.isEmpty())
-        preview->setEnlarged(QSettings(m_stateFile, QSettings::IniFormat).value(u"Launcher/PreviewEnlarged"_s).toBool());
+        preview->setEnlarged(ini::Store::of(m_stateFile).value(u"Launcher/PreviewEnlarged"_s).toBool());
     connect(preview, &FilePreview::enlargedChanged, this, [this, preview] {
         if (!m_stateFile.isEmpty())
-            QSettings(m_stateFile, QSettings::IniFormat).setValue(u"Launcher/PreviewEnlarged"_s, preview->enlarged());
+            ini::Store::of(m_stateFile).setValue(u"Launcher/PreviewEnlarged"_s, preview->enlarged());
     });
     connect(preview, &FilePreview::openRequested, this, [this](const QString& path) {
         for (int row = 0; row < m_results.count(); ++row) {
@@ -6026,7 +6066,7 @@ void Launcher::setPreviewWanted(bool on)
         return;
     m_previewWanted = on;
     if (!m_stateFile.isEmpty())
-        QSettings(m_stateFile, QSettings::IniFormat).setValue(u"Launcher/PreviewOpen"_s, on);
+        ini::Store::of(m_stateFile).setValue(u"Launcher/PreviewOpen"_s, on);
 }
 
 bool Launcher::closePreview()
@@ -6778,7 +6818,7 @@ void Launcher::switchOutcome(const SearchResult& row, const SwitchIntent& resolv
         if (!m_switchPageTold) { // who pressed Enter on 蓝牙 for its page, once
             m_switchPageTold = true;
             if (!m_stateFile.isEmpty())
-                QSettings(m_stateFile, QSettings::IniFormat).setValue(u"Hints/SwitchPage"_s, true);
+                ini::Store::of(m_stateFile).setValue(u"Hints/SwitchPage"_s, true);
             flash(tr("要打开设置页：Ctrl+Enter"));
         }
         break;
@@ -8780,16 +8820,9 @@ void Launcher::performPlugin(const SearchResult& result, Action action)
         switch (p.openKind) {
         case PluginRow::OpenKind::Path: {
             // A program with arguments or a working folder is started as
-            // such; anything else opens as the shell would open it. Win顺
-            // carries this out, so a plugin without `processes` may not have
-            // it start a program (pluginOpenAllowed); the launcher stays open
-            // to show the notice.
-            plugin::Open open;
-            open.kind = plugin::Open::Kind::Path;
-            open.target = p.openTarget;
-            open.args = p.openArgs;
-            open.cwd = p.openCwd;
-            if (!pluginOpenAllowed(p.pluginId, open))
+            // such; anything else opens as the shell would open it (the
+            // plugin off: nothing, the launcher stays open to say so).
+            if (!pluginOpenAllowed(p.pluginId))
                 return;
             if (p.openArgs.isEmpty() && p.openCwd.isEmpty())
                 shell::open(p.openTarget, false, reportFailure(result.name));
@@ -8807,10 +8840,7 @@ void Launcher::performPlugin(const SearchResult& result, Action action)
                 emit dismissRequested();
                 return;
             }
-            plugin::Open open;
-            open.kind = plugin::Open::Kind::Url;
-            open.target = p.openTarget;
-            if (!pluginOpenAllowed(p.pluginId, open))
+            if (!pluginOpenAllowed(p.pluginId))
                 return;
             shell::openUrl(p.openTarget);
             emit dismissRequested();
@@ -8902,10 +8932,9 @@ void Launcher::runPluginCommand(const QString& pluginId, const QString& commandI
 }
 
 // Win顺 carries out a plugin's declarative open (an item's default action, or
-// an `open` effect): to a program or a non-web link only when the plugin has
-// `processes` (OpenPolicy). Blocked: don't run it, say so plainly, log the
-// first block of each plugin.
-bool Launcher::pluginOpenAllowed(const QString& pluginId, const plugin::Open& open)
+// an `open` effect), whatever it opens, as its manifest's `processes` is the
+// plugin's word only. Not for a plugin that is off.
+bool Launcher::pluginOpenAllowed(const QString& pluginId)
 {
     // Off, or a newer version waiting for the user's OK on more permissions
     // (Catalog::setConfirmed): its rows still on show open nothing, as its
@@ -8916,23 +8945,12 @@ bool Launcher::pluginOpenAllowed(const QString& pluginId, const plugin::Open& op
                 : tr("“%1”的新版本要更多权限，到设置里同意后才能用").arg(pluginName(pluginId)));
         return false;
     }
-    const plugin::Entry* e = m_plugins ? m_plugins->catalog().find(pluginId) : nullptr;
-    const bool hasProcesses = e && e->manifest && e->manifest->permissions.has(plugin::Permission::Processes);
-    const plugin::OpenRuling ruling = plugin::ruleOpen(open, hasProcesses, plugin::systemProbe());
-    if (ruling.allowed())
-        return true;
-    const QString shown = ruling.target.size() > 60 ? ruling.target.left(57) + QStringLiteral("…") : ruling.target;
-    flash(tr("“%1”没有“启动程序”权限，没能打开 %2").arg(pluginName(pluginId), shown));
-    if (!m_openBlockedLogged.contains(pluginId)) {
-        m_openBlockedLogged.insert(pluginId);
-        qWarning().noquote() << u"[plugin] "_s + pluginId + u" 没有 processes 权限，拦下 open："_s + ruling.target;
-    }
-    return false;
+    return true;
 }
 
 // What a plugin asked for after an action, in its order: hide (the default),
 // keep, setQuery, notify, copy, open, replace (its items as the list), reveal.
-// `pluginId`: whose action it was (onPluginActionDone), for the open policy.
+// `pluginId`: whose action it was (onPluginActionDone): its `open` only while it is on.
 void Launcher::applyEffects(const QString& pluginId, const QList<ws::plugin::Effect>& effects)
 {
     bool hide = false;
@@ -8962,7 +8980,7 @@ void Launcher::applyEffects(const QString& pluginId, const QList<ws::plugin::Eff
                 const QString card = settingsCardOf(e.open.target, own);
                 if (!card.isEmpty())
                     emit pluginSettingsRequested(card); // its own card (see performPlugin)
-            } else if (pluginOpenAllowed(pluginId, e.open)) {
+            } else if (pluginOpenAllowed(pluginId)) {
                 if (e.open.kind == plugin::Open::Kind::Url)
                     shell::openUrl(e.open.target);
                 else if (e.open.args.isEmpty() && e.open.cwd.isEmpty())

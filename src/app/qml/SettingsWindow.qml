@@ -60,7 +60,7 @@ Window {
     // (SettingsSection.tab); [] for a page without tabs.
     readonly property var pageTabs: [
         [],
-        [qsTr("打开 Win顺", "settings tab"), qsTr("按键一览")],
+        [qsTr("打开 Win顺", "settings tab"), qsTr("按键一览"), qsTr("搜索语法")],
         [],
         [qsTr("文件夹"), qsTr("名称和类型"), qsTr("磁盘"), qsTr("网络与 WSL"), qsTr("文件内容"), qsTr("应用", "settings tab")],
         [qsTr("排序"), qsTr("显示与预览"), qsTr("操作习惯"), qsTr("类型与筛选")],
@@ -73,6 +73,7 @@ Window {
         []
     ]
     readonly property int keysListTab: 1 // 快捷键 › 按键一览
+    readonly property int keysSyntaxTab: 2 // 快捷键 › 搜索语法 (GitHub #516): made as 按键一览's sections, after them
     // 按键一览: every shortcut of the search box and the clipboard (Shortcuts),
     // in sections [{title, note, rows: [{keys, text, setting}]}].
     readonly property var shortcutSections: {
@@ -118,6 +119,16 @@ Window {
                     sections.push({ title: qsTr("剪贴板 · 单条内容"), rows: rows })
             }
         }
+        sections[0].note = qsTr("所有快捷键都在这里；带“去设置”的可以自己改。")
+        // 搜索语法: what can be typed, each example as the keys are shown (SearchSyntax).
+        const typed = window.editor.fileTypes.find(type => (type.keyword ?? "").length > 0)
+        const syntax = SearchSyntax.groups({ typeKeyword: typed?.keyword ?? "", typeName: typed?.name ?? "" })
+        for (const group of syntax)
+            sections.push({ title: qsTr("搜索语法 · %1").arg(group.title), tab: keysSyntaxTab,
+                            rows: group.rows.map(row => ({ keys: row.example, text: row.text })) })
+        sections[sections.length - syntax.length].note =
+            qsTr("搜索框、搜索面板和快捷筛选里都能这样写，几种条件可以写在一起，比如 %1。搜索框底栏的 ⓘ 里也有这张表，点一下例子就加到搜索框里。")
+                .arg(qsTr("报告 ext:docx dm:7d", "search syntax example"))
         return sections
     }
     // A page by its id ("scope") or its place; -1: no such page.
@@ -340,12 +351,12 @@ Window {
     property bool shortcutsWanted: false
     onShortcutsWantedChanged: if (shortcutsWanted) makeShortcuts(shortcutSections.length)
     onCurrentPageChanged: {
-        if (currentPage === keysPage && currentTab === keysListTab)
+        if (currentPage === keysPage && currentTab >= keysListTab)
             shortcutsWanted = true
         if (leftPagesIdle)
             leftPages.restart() // half a minute from the last move
     }
-    onCurrentTabChanged: if (currentPage === keysPage && currentTab === keysListTab) shortcutsWanted = true
+    onCurrentTabChanged: if (currentPage === keysPage && currentTab >= keysListTab) shortcutsWanted = true
 
     // Closed a while ago (App, half a minute after the window was hidden): the
     // pages made for that opening go, one per turn of the event loop, all but
@@ -2369,14 +2380,27 @@ Window {
                 }
 
                 SettingRow {
-                    title: qsTr("自动更新")
-                    keywords: qsTr("升级;新版本;插件;update;plugin").split(";")
-                    description: qsTr("启动后和每隔 10 分钟检查 Win顺 新版本，在托盘提示；插件每天检查一次，不要新权限的更新自动安装")
+                    title: qsTr("自动检查更新")
+                    keywords: qsTr("自动更新;升级;新版本;提醒;update").split(";")
+                    description: qsTr("启动后和每隔 10 分钟检查 Win顺 新版本，在托盘提示")
 
                     ToggleSwitch {
                         dpr: window.dpr
                         checked: window.editor.autoUpdate
                         onToggled: (on) => window.editor.autoUpdate = on
+                    }
+                }
+
+                SettingRow {
+                    objectName: "pluginAutoUpdateRow"
+                    title: qsTr("自动更新插件")
+                    keywords: qsTr("自动更新;升级;新版本;插件;update;plugin").split(";")
+                    description: qsTr("不要新权限的插件更新自动装上，Win顺 更新时一起更新；正在用的插件，等你离开电脑时再换")
+
+                    ToggleSwitch {
+                        dpr: window.dpr
+                        checked: window.editor.pluginAutoUpdate
+                        onToggled: (on) => window.editor.pluginAutoUpdate = on
                     }
                 }
 
@@ -3365,10 +3389,10 @@ Window {
                     readonly property var group: window.shortcutSections[index] ?? null
 
                     page: window.keysPage
-                    tab: 1
+                    tab: group?.tab ?? window.keysListTab
                     width: parent.width
                     title: group?.title ?? ""
-                    note: index === 0 ? qsTr("所有快捷键都在这里；带“去设置”的可以自己改。") : ""
+                    note: group?.note ?? ""
 
                     Repeater {
                         model: shortcutSection.group?.rows ?? []
@@ -4717,43 +4741,6 @@ Window {
                             font.pixelSize: Theme.fontCaption
                             lineHeight: 1.3
                             wrapMode: Text.Wrap
-                        },
-                        // A folder's permissions stopped the install: the
-                        // commands that put them right, to copy (GitHub #426).
-                        Row {
-                            id: serviceRepair
-                            objectName: "indexServiceRepair"
-                            property bool copied: false
-                            width: parent.width
-                            spacing: 8
-                            visible: window.editor.indexServiceRepair.length > 0
-
-                            Text {
-                                width: parent.width - copyServiceRepair.width - parent.spacing
-                                anchors.verticalCenter: parent.verticalCenter
-                                text: window.editor.indexServiceRepair
-                                textFormat: Text.PlainText
-                                color: Theme.text
-                                font.pixelSize: Theme.fontCaption
-                                lineHeight: 1.3
-                                wrapMode: Text.WrapAnywhere
-                            }
-                            FlatButton {
-                                id: copyServiceRepair
-                                dpr: window.dpr
-                                anchors.verticalCenter: parent.verticalCenter
-                                text: serviceRepair.copied ? qsTr("已复制") : qsTr("复制命令")
-                                onClicked: {
-                                    window.editor.copyText(window.editor.indexServiceRepair.replace(/\n/g, "\r\n"))
-                                    serviceRepair.copied = true
-                                    serviceRepairCopied.restart()
-                                }
-                            }
-                            Timer {
-                                id: serviceRepairCopied
-                                interval: 2000
-                                onTriggered: serviceRepair.copied = false
-                            }
                         }
                     ]
                 }
@@ -5017,7 +5004,9 @@ Window {
                 SettingRow {
                     title: qsTr("文件内容搜索")
                     keywords: qsTr("内容;全文;文字;开关;关闭;content").split(";")
-                    unlocks: [documentsRow, extensionsRow, lowPriorityRow, contentIndexRow]
+                    // The rows below while it is off (while it is on, 建立内容索引 brings up its own).
+                    unlocks: window.editor.contentSearch ? []
+                             : [documentsRow, extensionsRow, lowPriorityRow, contentIndexRow, idleIndexRow]
                     description: qsTr("关掉后搜索框里不再有“内容”，“全部”只按名字找；Win顺 不读取文件里的文字，内容索引也会清空")
 
                     ToggleSwitch {
@@ -5115,14 +5104,47 @@ Window {
                     sub: true
                     shown: window.editor.contentSearch
                     title: qsTr("建立内容索引")
-                    keywords: qsTr("索引;加速;index").split(";")
-                    description: qsTr("在后台记下文件里的文字，搜索快得多。只用于 NTFS 磁盘，约占一两百 MB")
-                                 + (window.editor.contentIndexStatus.length > 0 ? "\n" + window.editor.contentIndexStatus : "")
+                    keywords: qsTr("索引;加速;暂停;继续;发热;index;pause").split(";")
+                    unlocks: [idleIndexRow]
+                    description: qsTr("在后台记下文件里的文字，搜索快得多。只用于 NTFS 磁盘，约占一两百 MB。关掉会清空索引；建立时可以暂停，之后接着读")
+                    bodyShown: window.editor.contentIndex && window.editor.contentIndexStatus.length > 0
 
                     ToggleSwitch {
                         dpr: window.dpr
                         checked: window.editor.contentIndex
                         onToggled: (on) => window.editor.contentIndex = on
+                    }
+
+                    body: [
+                        // How far it is, and 暂停 / 继续 while it is read: what
+                        // was read stays, and 继续 goes on from there.
+                        PluginReport {
+                            objectName: "contentIndexReport"
+                            width: parent.width
+                            dpr: window.dpr
+                            text: window.editor.contentIndexStatus
+                            tone: window.editor.contentIndexTone
+                            progress: window.editor.contentIndexProgress
+                            actions: window.editor.contentIndexPaused ? [{ id: "resume", title: qsTr("继续") }]
+                                   : window.editor.contentIndexTone === "busy" ? [{ id: "pause", title: qsTr("暂停") }]
+                                   : []
+                            onActionRequested: (action) => window.editor.contentIndexPaused = action === "pause"
+                        }
+                    ]
+                }
+
+                SettingRow {
+                    id: idleIndexRow
+                    sub: true
+                    shown: window.editor.contentSearch && window.editor.contentIndex
+                    title: qsTr("只在电脑空闲时建立索引")
+                    keywords: qsTr("空闲;闲时;发热;风扇;笔记本;卡顿;idle").split(";")
+                    description: qsTr("大批文件留到几分钟没用电脑、接着电源时再读，一用电脑就停下；改过的少量文件照常更新。适合容易发热的笔记本")
+
+                    ToggleSwitch {
+                        dpr: window.dpr
+                        checked: window.editor.contentIndexWhenIdle
+                        onToggled: (on) => window.editor.contentIndexWhenIdle = on
                     }
                 }
             }
@@ -7838,6 +7860,20 @@ Window {
                     }
                 }
 
+                SettingRow { // as Windows' own history (feedback 2026-11-30): Clipboard.simple
+                    title: qsTr("简洁样式")
+                    keywords: qsTr("简洁;简单;干净;精简;极简;隐藏;按钮;图标;来源;时间;底部;提示栏;文件名;Windows 11;Win11;minimal;clean").split(";")
+                    description: qsTr("像 Windows 自带的剪贴板，每条只显示复制的内容：不显示类型图标、来源和时间、截图标记和图片的名字，收起窗口顶上的按钮和底部提示栏")
+                    tip: qsTr("钉住 Ctrl+T、预览 Alt+P、查找分组 Ctrl+G 照常能用；有提示或选了多条时底部栏才出现。想让图片和文字一样高，把“图片缩略图”设为“小”")
+
+                    ToggleSwitch {
+                        objectName: "clipboardSimpleSwitch"
+                        dpr: window.dpr
+                        checked: window.editor.clipboardSimple
+                        onToggled: (on) => window.editor.clipboardSimple = on
+                    }
+                }
+
                 SettingRow {
                     id: clipboardUiSizeRow
                     title: qsTr("剪贴板大小")
@@ -7914,7 +7950,9 @@ Window {
                     sub: true
                     title: qsTr("显示搜索框")
                     keywords: qsTr("搜索框;搜索;隐藏;关闭;输入框;打字").split(";")
-                    description: qsTr("关掉后窗口顶上只留按钮，打字不再搜索；方向键、Enter 和快捷键照常")
+                    description: window.editor.clipboardSimple // 简洁样式 has no buttons up there either
+                                 ? qsTr("关掉后打字不再搜索；方向键、Enter 和快捷键照常")
+                                 : qsTr("关掉后窗口顶上只留按钮，打字不再搜索；方向键、Enter 和快捷键照常")
 
                     ToggleSwitch {
                         dpr: window.dpr

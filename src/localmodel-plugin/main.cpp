@@ -13,6 +13,10 @@
 // loaded when a request comes and let go of after some idle minutes; the
 // plugin's own process stays small while it waits.
 //
+// Its card says what it is for and offers what can be done with it now:
+// chat with the model in the browser (llama.cpp's own page), copy the
+// address for another program; 翻译 and 按意思找 offer it on their cards.
+//
 // Threads: serve() (requests from Win顺), the ticker (the card, the port,
 // letting an idle model go), the relay's (one per connection), a download,
 // a "Retry" load. The relay is opened and closed by the ticker alone.
@@ -29,6 +33,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
 #include <cstdio>
 #include <filesystem>
@@ -101,6 +106,17 @@ std::string memoryText(std::uint64_t bytes)
     char text[32];
     std::snprintf(text, sizeof text, "%.1f GB", static_cast<double>(bytes) / (1024.0 * 1024 * 1024));
     return text;
+}
+
+// Before a download: a model that, loaded, would leave this computer too
+// little memory for the rest. Its memory ("8 GB") when so, else empty.
+std::string tooBigFor(std::uint64_t modelBytes)
+{
+    MEMORYSTATUSEX status {};
+    status.dwLength = sizeof status;
+    if (!::GlobalMemoryStatusEx(&status) || modelBytes + (2ull << 30) <= status.ullTotalPhys / 10 * 6)
+        return {};
+    return std::to_string(std::llround(static_cast<double>(status.ullTotalPhys) / (1024.0 * 1024 * 1024))) + " GB";
 }
 
 std::filesystem::path pathOf(const std::string& utf8)
@@ -186,6 +202,25 @@ protected:
             loadInBackground();
             return {winshun::effect::keep()};
         }
+        if (what == "prune") {
+            const auto [freed, kept] = prune();
+            const std::string said = !kept.empty()
+                ? (zh ? kept + " 正在用，没删掉：先点“释放内存”再试" : kept + " is in use and stays: Free the memory first")
+                : freed ? (zh ? "已删除，空出 " + lm::sizeText(freed) : "Removed: " + lm::sizeText(freed) + " freed")
+                        : (zh ? "没有要删除的模型" : "No model to remove");
+            return {winshun::effect::notify(said), winshun::effect::keep(), winshun::effect::replace(rows(snapshot()))};
+        }
+        // The card's 和它对话 and 复制接口地址 (the rows have their own link and copy).
+        if (a.trigger == "status" && what == "chat")
+            return {winshun::effect::openUrl(address())};
+        if (a.trigger == "status" && what == "copy") {
+            {
+                const std::lock_guard lock(m_mutex);
+                m_copiedAt = std::chrono::steady_clock::now(); // the button says 已复制 for a moment
+            }
+            wake();
+            return {winshun::effect::copy(address() + "v1")};
+        }
         return winshun::Plugin::action(a);
     }
 
@@ -200,6 +235,7 @@ private:
     struct Snapshot {
         Line line;
         bool usable[2] = {};
+        bool talks = false; // the chat model can chat (not a translation model)
         bool canDownload[2] = {};
         std::string name[2]; // the recommended model chosen, when it is one
         std::string size[2];
@@ -207,6 +243,7 @@ private:
         bool loading = false;
         bool downloading = false;
         int port = 0;
+        std::vector<lm::Leftover> leftovers; // models downloaded and no longer chosen
     };
     struct DownloadState {
         std::string id; // the recommended model it is for
@@ -218,6 +255,13 @@ private:
     };
 
     lm::Engine& engine(Role role) { return role == Embed ? m_embed : m_chat; }
+
+    // "http://127.0.0.1:39281/": the chat page; the API is under v1.
+    std::string address()
+    {
+        const std::lock_guard lock(m_mutex);
+        return "http://127.0.0.1:" + std::to_string(m_listening ? m_listening : m_options.port) + "/";
+    }
 
     // The embedding model is spoken of (on the card, in the errors) once
     // something asked for it: who only translates is not told about a
@@ -277,10 +321,16 @@ private:
                                .withIcon("ph:x-circle"));
         if (s.usable[Chat]) {
             const std::string address = "http://127.0.0.1:" + std::to_string(s.port) + "/";
-            rows.push_back(Item("chat", zh ? "在浏览器里和模型对话" : "Chat with the model in the browser",
-                address + (zh ? " · llama.cpp 自带的对话页，只在本机" : " · llama.cpp's own chat page, on this computer only"))
-                               .withIcon("ph:chat-circle-text")
-                               .withUrl(address));
+            if (s.talks)
+                rows.push_back(Item("chat", zh ? "在浏览器里和模型对话" : "Chat with the model in the browser",
+                    address + (zh ? " · llama.cpp 自带的对话页，只在本机" : " · llama.cpp's own chat page, on this computer only"))
+                                   .withIcon("ph:chat-circle-text")
+                                   .withUrl(address));
+            rows.push_back(Item("copy", zh ? "复制接口地址 " + address + "v1" : "Copy the API address " + address + "v1",
+                zh ? "给别的软件用：OpenAI 兼容，模型名随意，不用密钥；只有本机能连 · Enter 复制"
+                   : "For other programs: OpenAI-compatible, any model name, no key; this computer only · Enter copies")
+                               .withIcon("ph:copy")
+                               .withCopy(address + "v1"));
             if (links)
                 rows.push_back(Item("translate", zh ? "让“翻译”用本地模型" : "Let Translate use the local model",
                     zh ? "打开“翻译”的设置，把翻译服务选成“本地模型（离线）”"
@@ -298,7 +348,72 @@ private:
             rows.push_back(Item("unload", zh ? "释放内存" : "Free the memory",
                 zh ? "现在就把模型从内存里移走；再用到时会重新加载" : "Lets the model go now; it is loaded again when needed")
                                .withIcon("ph:eject"));
+        if (!s.leftovers.empty()) {
+            std::uint64_t bytes = 0;
+            std::string names;
+            for (const lm::Leftover& l : s.leftovers) {
+                bytes += l.bytes;
+                names += (names.empty() ? "" : (zh ? "、" : ", ")) + std::string(l.model->name);
+            }
+            rows.push_back(Item("prune", (zh ? "删除没在用的模型（" : "Remove the models not in use (") + lm::sizeText(bytes) + (zh ? "）" : ")"),
+                names + (zh ? " · 要用时可以再下载 · Enter 删除" : " · they can be downloaded again · Enter removes"))
+                               .withIcon("ph:trash"));
+        }
         return rows;
+    }
+
+    // The recommended models downloaded (or partly) and no longer chosen,
+    // looked for again when the choice changed and every half a minute (the
+    // card asks each second).
+    std::vector<lm::Leftover> leftovers(const Options& o, const DownloadState& d)
+    {
+        std::vector<std::string> inUse {o.model[Chat], o.model[Embed]};
+        if (d.running)
+            inUse.push_back(d.id);
+        std::string key;
+        for (const std::string& id : inUse)
+            key += id + '|';
+        const std::lock_guard lock(m_leftoverMutex);
+        if (key != m_leftoverKey || std::chrono::steady_clock::now() - m_leftoverAt > 30s) {
+            m_leftovers = lm::leftovers(modelsFolder(), inUse);
+            m_leftoverKey = std::move(key);
+            m_leftoverAt = std::chrono::steady_clock::now();
+        }
+        return m_leftovers;
+    }
+
+    // 删除没在用的模型: what was freed, and the models whose file stays (loaded).
+    std::pair<std::uint64_t, std::string> prune()
+    {
+        Options o;
+        DownloadState d;
+        bool zh = true;
+        {
+            const std::lock_guard lock(m_mutex);
+            o = m_options;
+            d = m_download;
+            zh = m_chinese;
+        }
+        {
+            const std::lock_guard lock(m_leftoverMutex);
+            m_leftoverAt = {}; // looked at afresh, now and after
+        }
+        std::uint64_t freed = 0;
+        std::string kept;
+        for (const lm::Leftover& l : leftovers(o, d)) {
+            if (lm::removeLeftover(l)) {
+                freed += l.bytes;
+                log("info", "removed " + std::string(l.model->id));
+            } else {
+                kept += (kept.empty() ? "" : (zh ? "、" : ", ")) + std::string(l.model->name);
+            }
+        }
+        {
+            const std::lock_guard lock(m_leftoverMutex);
+            m_leftoverAt = {};
+        }
+        wake();
+        return {freed, kept};
     }
 
     std::filesystem::path modelsFolder() const { return pathOf(dataDir()) / L"models"; }
@@ -430,16 +545,20 @@ private:
         const lm::Recommended* r = lm::findRecommended(o.model[role]);
         const std::string& name = s.name[role];
         if (!s.usable[role]) {
+            const std::string big = r ? tooBigFor(r->size) : std::string();
+            const std::string tooBig = big.empty() ? std::string()
+                : zh ? "。这台电脑内存 " + big + "，这个模型可能跑不动，建议选小一点的"
+                     : ". This PC has " + big + " of memory: it may be too much for it, a smaller one is advised";
             if (r && !d.error.empty() && d.id == r->id)
                 return {(zh ? name + " 没下载好：" : name + ": download failed: ") + d.error, -1, "error",
                     {{kDownloadAction[role], embed ? (zh ? "重试嵌入模型" : "Retry embedding model") : (zh ? "重试" : "Retry")}}};
             if (r && embed)
-                return {zh ? "“按意思找”要用的 " + name + " 还没下载（" + s.size[role] + "）"
-                           : name + " (for Search by meaning) is not downloaded yet (" + s.size[role] + ")",
+                return {(zh ? "“按意思找”要用的 " + name + " 还没下载（" + s.size[role] + "）"
+                            : name + " (for Search by meaning) is not downloaded yet (" + s.size[role] + ")") + tooBig,
                     -1, "warn", {{kDownloadAction[role], zh ? "下载嵌入模型" : "Download embedding model"}}};
             if (r)
-                return {zh ? "还没下载 " + name + "（" + s.size[role] + "，从 ModelScope 下载）"
-                           : name + " is not downloaded yet (" + s.size[role] + ", from ModelScope)",
+                return {(zh ? "还没下载 " + name + "（" + s.size[role] + "，从 ModelScope 下载）"
+                            : name + " is not downloaded yet (" + s.size[role] + ", from ModelScope)") + tooBig,
                     -1, "warn", {{kDownloadAction[role], zh ? "下载" : "Download"}}};
             if (o.file[role].empty())
                 return {embed ? (zh ? "选一个嵌入模型文件（.gguf），或选推荐的嵌入模型" : "Pick an embedding model file (.gguf), or the recommended one")
@@ -472,8 +591,13 @@ private:
             return {zh ? "嵌入模型 " + model + " 就绪" : "embedding model " + model + " ready", -1, "ok", {}};
         if (!alone)
             return {zh ? "就绪：" + model + "，用到时才加载" : "Ready: " + model + ", loaded when needed", -1, "ok", {}};
-        return {zh ? "就绪：" + model + "，用到时才加载。把“翻译”的服务选成“本地模型”即可离线翻译"
-                   : "Ready: " + model + ", loaded when needed. Set Translate's service to Local model to translate offline",
+        // What it is for, where the user is (the buttons: 和它对话, 复制接口地址).
+        if (!s.talks)
+            return {zh ? "就绪：" + model + "（只会翻译），用到时才加载。“翻译”的服务选“本地模型”即可离线翻译"
+                       : "Ready: " + model + " (translation only), loaded when needed. Set Translate's service to Local model to translate offline",
+                -1, "ok", {}};
+        return {zh ? "就绪：" + model + "，用到时才加载。“翻译”的服务选“本地模型”即可离线翻译，也可以和它对话"
+                   : "Ready: " + model + ", loaded when needed. Set Translate's service to Local model to translate offline, or chat with it",
             -1, "ok", {}};
     }
 
@@ -484,6 +608,7 @@ private:
         std::string relayError, unusable[2], unusableCode[2];
         int port = 0;
         bool zh = true;
+        bool copied = false;
         {
             const std::lock_guard lock(m_mutex);
             o = m_options;
@@ -495,10 +620,12 @@ private:
             }
             port = m_listening ? m_listening : o.port;
             zh = m_chinese;
+            copied = std::chrono::steady_clock::now() - m_copiedAt < 3s;
         }
         Snapshot s;
         s.port = port;
         s.downloading = d.running;
+        s.leftovers = leftovers(o, d);
         for (const Role role : kRoles) {
             s.usable[role] = engine(role).usable();
             if (const lm::Recommended* r = lm::findRecommended(o.model[role])) {
@@ -507,6 +634,9 @@ private:
                 s.canDownload[role] = !s.usable[role] && !d.running; // one download at a time
             }
         }
+        // A translation model (HY-MT) is offered for nothing else: no chat page.
+        const lm::Recommended* chatModel = lm::findRecommended(o.model[Chat]);
+        s.talks = s.usable[Chat] && !(chatModel ? chatModel->translationOnly : lm::translationOnlyName(engine(Chat).alias()));
         Line& line = s.line;
         if (!relayError.empty()) {
             line = {relayError, -1, "error", {}};
@@ -540,6 +670,27 @@ private:
                 if (std::ranges::find(line.actions, action.first, &std::pair<std::string, std::string>::first) == line.actions.end())
                     line.actions.push_back(action);
             }
+        }
+        // Then what can be done with a model that is there, while the card has
+        // room (two buttons): talk to it, give its address to another program
+        // (Win顺 0.54.0 opens a card button's link; 0.57.0 copies: statusCopy).
+        if (s.usable[Chat] && line.tone != "error") {
+            const auto add = [&](const char* id, const std::string& title) {
+                if (line.actions.size() < 2)
+                    line.actions.push_back({id, title});
+            };
+            if (s.talks && capabilities()["statusLinks"].toBool())
+                add("chat", zh ? "和它对话" : "Chat with it");
+            if (capabilities()["statusCopy"].toBool())
+                add("copy", copied ? (zh ? "已复制" : "Copied") : (zh ? "复制接口地址" : "Copy API address"));
+        }
+        // A model switched from still takes its room: said, with where it goes.
+        if (!s.leftovers.empty() && line.tone == "ok") {
+            std::uint64_t bytes = 0;
+            for (const lm::Leftover& l : s.leftovers)
+                bytes += l.bytes;
+            line.text += zh ? "；没在用的模型还占 " + lm::sizeText(bytes) + "，输入 llm 可以删除"
+                            : "; models not in use still take " + lm::sizeText(bytes) + ": type llm to remove them";
         }
         return s;
     }
@@ -740,11 +891,17 @@ private:
     DownloadState m_download;
     std::string m_relayError;
     int m_listening = 0; // the relay's port, 0 when it has none
+    std::chrono::steady_clock::time_point m_copiedAt {}; // the card's 复制接口地址 was clicked
     std::string m_unusable[2]; // why a model cannot be used (its engine's config)
     std::string m_unusableCode[2];
 
     std::mutex m_infoMutex;
     std::map<std::string, lm::ModelInfo> m_infos;
+
+    std::mutex m_leftoverMutex; // what follows: leftovers()
+    std::vector<lm::Leftover> m_leftovers;
+    std::string m_leftoverKey;
+    std::chrono::steady_clock::time_point m_leftoverAt {};
 
     std::atomic_bool m_cancelDownload = false;
     std::thread m_downloader;

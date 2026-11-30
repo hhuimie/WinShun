@@ -96,9 +96,10 @@ class Launcher : public QObject {
     // saved): [{kind, text, action, running}], for the rows after the last
     // result (or the lines under 没有找到). Files over the size limit (kind
     // "large"), in 内容 the files in system and program folders ("system")
-    // and the text of kinds not listed ("types"), and a removable drive the
-    // index leaves out ("drive:E:"). While one runs, it alone, with how far
-    // it is and 停止 (searchLeftOut, stopLeftOut).
+    // and the text of kinds not listed ("types"), and a drive the index
+    // leaves out ("drive:E:": a removable one; with nothing found, one of the
+    // computer's own disks too). While one runs, it alone, with how far it is
+    // and 停止 (searchLeftOut, stopLeftOut).
     Q_PROPERTY(QVariantList leftOutHints READ leftOutHints NOTIFY statusChanged FINAL)
     // The rows were found by how their names read, not as typed
     // (SearchResult::approximate): the heading over them, "没有叫“年度报高”的，
@@ -1204,12 +1205,10 @@ private:
     void followCurrentRow(const QStringList& before, const QString& currentPath);
     bool rowJustChanged(int row) const;
     void forgetRowChanges();
-    // A plugin may only have Win顺 carry out a declarative `open` (an item's
-    // default action, or an `open` effect) within its permissions: without
-    // `processes` it cannot start a program or open a non-web link (OpenPolicy).
-    // True when it may go ahead; otherwise shows a plain notice, logs it once,
-    // and returns false so the caller does nothing.
-    bool pluginOpenAllowed(const QString& pluginId, const ws::plugin::Open& open);
+    // A plugin has Win顺 carry out a declarative `open` (an item's default
+    // action, or an `open` effect) while it is on. True when it may go ahead;
+    // otherwise shows a plain notice and returns false so the caller does nothing.
+    bool pluginOpenAllowed(const QString& pluginId);
     void showPluginRows(SearchResults rows); // keyword mode: the whole list (showRows)
     // Keyword mode for a program whose words are looked for as paths
     // (GitHub #344): the names searched for them, and the list of what was
@@ -1342,7 +1341,7 @@ private:
     const ContentScope::Place* typedPlace() const;
     static QString folderLabel(const QString& path); // its last names, "项目\abc"
     static QString pickKey(const SearchEngine::Request::ContentPick& pick); // for m_shownPick; empty: none
-    void onRemovableDrives(quint64 id, const RemovableDrives& drives);
+    void onLeftOutDrives(quint64 id, const LeftOutDrives& drives);
     void onDriveResults(quint64 id, const SearchResults& results);
     void onDriveProgress(quint64 id, int seen, bool finished);
     // Whether the search behind the rows is done (a quiet refresh keeps them
@@ -1358,6 +1357,9 @@ private:
         QString folder;
     };
     OutsideTarget outsideTarget() const;
+    // Only one folder was asked for: typed before the words ("D:\work\ 报告"),
+    // or the panel's folder filter.
+    bool searchesOneFolder() const;
     struct ExcludedFolder {
         QString raw;
         QString path;
@@ -1441,8 +1443,8 @@ private:
     QString m_query;
     Scope m_scope = All;
     quint64 m_requestId = 0;
-    // The last name search's: its report of the removable drives
-    // (onRemovableDrives) may arrive after 全部 has gone on to its content
+    // The last name search's: its report of the drives left out
+    // (onLeftOutDrives) may arrive after 全部 has gone on to its content
     // scan, under a new m_requestId.
     quint64 m_nameRequestId = 0;
     bool m_pending = false;
@@ -1498,8 +1500,8 @@ private:
     bool m_moreNames = false; // the last name search (or files written last) filled its page
     bool m_moreContent = false; // the last content scan stopped at its limit
     // What the search behind the rows passed over (leftOutHints): the content
-    // scan's report (SearchEngine::contentLeftOut), and the removable drives
-    // the index leaves out (SearchEngine::removableDrives). A hint taken up
+    // scan's report (SearchEngine::contentLeftOut), and the drives the index
+    // leaves out (SearchEngine::leftOutDrives). A hint taken up
     // (searchLeftOut) is the one running (m_hintRunning, its kind) and then
     // not offered again for this query (m_hintsTaken); the rows a one-off
     // brought (m_leftOutFound) stay through refreshes, which cannot find them
@@ -1510,7 +1512,7 @@ private:
     bool m_typeCounts = true; // setTypeCounts
     quint64 m_countRequestId = 0; // the name search asked to count by kind; 0: none
     QVariantList m_fileTypeCounts;
-    RemovableDrives m_drives;
+    LeftOutDrives m_drives;
     QString m_hintRunning;
     QSet<QString> m_hintsTaken;
     QSet<QString> m_leftOutFound;
@@ -1872,7 +1874,6 @@ private:
     QString m_pluginError; // "X 没有响应": shown for a few seconds
     QTimer m_pluginErrorTimer;
     std::uint64_t m_pluginRequest = 0; // actions sent
-    QSet<QString> m_openBlockedLogged; // plugins whose blocked `open` was already logged (once each)
 
     QPointer<FilePreview> m_preview;
     QPoint m_pointerAtKeys {-1, -1}; // where the pointer was when the keyboard last moved (keyboardMoved)

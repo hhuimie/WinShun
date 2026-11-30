@@ -17,7 +17,6 @@
 #include "CliSetup.h"
 #include "ClipBackupFiles.h"
 #include "ScoopInstall.h"
-#include "ServiceLocation.h"
 #include "ServiceUpdate.h"
 #include "ClipImportJob.h"
 #include "ClipStore.h"
@@ -82,6 +81,7 @@
 #include "platform/Credentials.h"
 #include "platform/DialogJump.h"
 #include "platform/DisplaySetup.h"
+#include "platform/SecuritySetup.h"
 #include "DialogRuleStore.h"
 #include "platform/ExternalPreview.h"
 #include "platform/EverythingServer.h"
@@ -91,6 +91,7 @@
 #include "platform/Http.h"
 #include "platform/HotPages.h"
 #include "platform/IdleTrim.h"
+#include "platform/IniStore.h"
 #include "platform/ThreadQos.h"
 #include "platform/UiStall.h"
 #include "platform/MemoryReport.h"
@@ -126,6 +127,7 @@
 #include "PrintScreen.h" // restorePrintScreen
 #include "platform/HotkeyText.h"
 
+#include <QBuffer>
 #include <QClipboard>
 #include <QContextMenuEvent>
 #include <QCursor>
@@ -241,6 +243,7 @@ enum TrayCommand {
     PauseClipboardCommand,
     KeepAwakeCommand, // 保持唤醒（到 16:42）: only while it is on; ends it
     PluginUpdatesCommand, // N plugins have a newer version
+    PauseContentIndexCommand, // 暂停建立内容索引: while it is built, or paused
     PluginMenuCommand = 1000 // and up: the entries of the plugins' submenus (trayMenu)
 };
 
@@ -263,6 +266,8 @@ IndexService::Options indexOptions(const Settings& settings, bool folders)
     const bool shareContent = std::ranges::any_of(options.shares.shares, &ShareConfig::content);
     options.content.enabled = settings.contentSearch && (settings.contentIndex || shareContent);
     options.content.local = settings.contentIndex;
+    options.contentPaused = settings.contentIndexPaused;
+    options.contentWhenIdle = settings.contentIndexWhenIdle;
     options.content.extensions = settings.contentExtensions;
     options.content.sizeLimits = settings.contentSizeLimits();
     options.content.includeLowPriority = settings.contentInLowPriority;
@@ -1249,6 +1254,19 @@ bool App::startRuntime(const StartOptions& options, bool firstRun, bool clipboar
     // After an update put in place from here: whether it came in.
     connect(m_updater.get(), &Updater::notice, this,
         [this](const QString& title, const QString& text) { m_messages->showNotification(title, text); });
+    // The plugins come along when Win顺 updates itself: what their list
+    // allows for the new version is kept aside while the package downloads,
+    // and the switch waits for it (a minute at most); one restart for both.
+    if (m_pluginUpdates) {
+        m_updater->setPluginsPending([this] { return m_pluginUpdates && m_pluginUpdates->following(); });
+        connect(m_updater.get(), &Updater::installStarted, m_pluginUpdates.get(), &PluginUpdates::follow);
+        connect(m_pluginUpdates.get(), &PluginUpdates::followed, m_updater.get(), &Updater::pluginsReady);
+        connect(m_updater.get(), &Updater::installChanged, m_pluginUpdates.get(), [this] {
+            if (m_updater->installStage().isEmpty())
+                m_pluginUpdates->unfollow(); // cancelled or failed: this version stays
+        });
+    }
+    m_updater->setPluginsUpdated(m_pluginsUpdatedAtStart);
     m_updater->afterStart();
 
     if (!createWindow())
@@ -1424,28 +1442,28 @@ bool App::startRuntime(const StartOptions& options, bool firstRun, bool clipboar
     applySettings(true);
     // The launcher's strip of kinds of file as its user left it (after
     // applySettings: the kinds are known by then).
-    m_launcher->setFileChoice(QSettings(statePath(), QSettings::IniFormat).value(u"Search/FileType"_s).toString());
+    m_launcher->setFileChoice(ini::Store::of(statePath()).value(u"Search/FileType"_s).toString());
     // And the scope the user left it in (GitHub #263; after the strip's
     // choice, which says 文件 or 文件夹). Not where every opening starts
     // over in 全部 (clearOnOpen): there is nothing to come back to.
     if (!m_settings.clearOnOpen)
         m_launcher->restoreScope();
     {
-        QSettings state(statePath(), QSettings::IniFormat);
+        const ini::Store& state = ini::Store::of(statePath());
         m_launcher->setGallery(state.value(u"Search/Gallery"_s, false).toBool());
         m_launcher->setThumbnailSize(state.value(u"Search/ThumbnailSize"_s, 160).toInt());
     }
     connect(m_launcher.get(), &Launcher::galleryChanged, this, [this] {
-        QSettings state(statePath(), QSettings::IniFormat);
+        ini::Store& state = ini::Store::of(statePath());
         state.setValue(u"Search/Gallery"_s, m_launcher->gallery());
         state.setValue(u"Search/ThumbnailSize"_s, m_launcher->thumbnailSize());
     });
     connect(m_launcher.get(), &Launcher::fileChoiceChanged, this, [this] {
-        QSettings(statePath(), QSettings::IniFormat).setValue(u"Search/FileType"_s, m_launcher->fileChoice());
+        ini::Store::of(statePath()).setValue(u"Search/FileType"_s, m_launcher->fileChoice());
     });
     // 0.11 and before: where the taskbar box was dragged to. It has one
     // place now (taskbar::SearchBox), not to be dragged.
-    if (QSettings state(statePath(), QSettings::IniFormat); state.childGroups().contains(u"SearchBox"_s))
+    if (ini::Store& state = ini::Store::of(statePath()); state.childGroups().contains(u"SearchBox"_s))
         state.remove(u"SearchBox"_s);
     applyTheme();
     connect(QGuiApplication::styleHints(), &QStyleHints::colorSchemeChanged, this, &App::applyTheme);
@@ -2325,7 +2343,7 @@ void App::applySettings(bool initial)
     m_updater->setAutomatic(m_settings.autoUpdate);
     m_updater->setReporting(m_settings.usageReport);
     if (m_pluginUpdates) {
-        m_pluginUpdates->setAutomatic(m_settings.autoUpdate);
+        m_pluginUpdates->setAutomatic(m_settings.pluginAutoUpdate);
         m_pluginUpdates->setPolicy(m_settings.pluginDeveloperMode, m_settings.plugins);
     }
     m_backup->setFolder(m_settings.backupFolder);
@@ -2402,6 +2420,11 @@ void App::applySettings(bool initial)
     if (clipboardResized && m_clipPlacement)
         m_clipPlacement->resized(); // the rows have another height
     m_clipboard->setLayoutOptions(m_settings.clipboardFlipAbove, m_settings.clipboardSearchBoxSide == u"far", m_settings.clipboardSearchBox);
+    if (m_settings.clipboardSimple != m_clipboard->simple()) {
+        m_clipboard->setSimple(m_settings.clipboardSimple);
+        if (m_clipPlacement)
+            m_clipPlacement->resized(); // no footer, or one again: another height
+    }
     m_clipboard->setHoldToStep(m_settings.clipboardHoldToStep);
     m_clipboard->setPasteElevated(m_settings.clipboardPasteElevated);
     m_clipboard->setPreviewRestore(m_settings.clipboardPreviewRestore);
@@ -2869,6 +2892,7 @@ void App::setUpAppTools()
             }
             // A key not allowed is reported in errors; the others still register.
             const QJsonObject errors = m_pluginKeyRelay->replace(owner, keys);
+            setPluginHotkeyErrors(owner, errors);
             // Only plugins using the host's hotkey notification contract can
             // be double-tap targets. A legacy plugin's informational list
             // alone does not mean that it understands the `hotkey` message.
@@ -2964,8 +2988,36 @@ void App::setUpAppTools()
                 done(toolError(u"text must be 1 to 1,000,000 characters"_s));
                 return;
             }
-            m_clipboard->copyText(text, m_settings.clipboard && !m_clipboardPaused);
-            done({});
+            // A formula (GitHub #514): the form its text is in ("word":
+            // MathML, put in the formats Word takes as an equation too), and
+            // `look`, a PNG of it drawn 3 times its size (base64), what the
+            // history shows. Said back as `formula`: an older Win顺 says
+            // nothing, and copies the text alone.
+            const QString form = arguments.value(u"formula"_s).toString();
+            static const QHash<QString, ClipFormula> forms {{u"latex"_s, ClipFormula::Latex},
+                {u"markdown"_s, ClipFormula::Markdown}, {u"word"_s, ClipFormula::MathMl}, {u"typst"_s, ClipFormula::Typst}};
+            if (form.isEmpty()) {
+                m_clipboard->copyText(text, m_settings.clipboard && !m_clipboardPaused);
+                done({});
+                return;
+            }
+            if (!forms.contains(form)) {
+                done(toolError(u"formula must be latex, markdown, word or typst"_s));
+                return;
+            }
+            QByteArray look = QByteArray::fromBase64(arguments.value(u"look"_s).toString().toLatin1());
+            QSize lookSize;
+            if (!look.isEmpty() && m_settings.clipboardImages) {
+                QBuffer buffer(&look);
+                QImageReader reader(&buffer, "png");
+                lookSize = reader.size(); // its header alone; at most 4096 pixels a side, as a text's look
+                if (look.size() > 8 * 1024 * 1024 || !lookSize.isValid() || lookSize.width() > 4096 || lookSize.height() > 4096)
+                    lookSize = {};
+            }
+            if (lookSize.isEmpty())
+                look.clear();
+            m_clipboard->copyFormula(text, forms.value(form), look, lookSize, m_settings.clipboard && !m_clipboardPaused);
+            done({{{u"formula"_s, true}}});
         }});
     // An entry of the history onto the clipboard again (编辑's copy of a
     // picture left as it was), which moves it to the top.
@@ -3601,6 +3653,20 @@ void App::applyCommandHotkeys()
         m_settingsEditor->plugins()->setCommandHotkeyErrors(m_commandHotkeyErrors);
     if (!settingsShown() && !fresh.isEmpty() && !m_aiApplying)
         m_messages->showNotification(tr("插件命令的快捷键不可用"), fresh.join(u'\n'));
+}
+
+void App::setPluginHotkeyErrors(const QString& owner, const QJsonObject& errors)
+{
+    const QString prefix = owner + u'/';
+    m_settingHotkeyErrors.removeIf([&](QHash<QString, QString>::iterator it) { return it.key().startsWith(prefix); });
+    for (auto it = errors.constBegin(); it != errors.constEnd(); ++it) {
+        const QString key = hotkeys::normalized(it.key());
+        m_settingHotkeyErrors.insert(prefix + (key.isEmpty() ? it.key().trimmed() : key), it->toInt() == int(ERROR_INVALID_PARAMETER)
+                ? tr("无法识别“%1”，请重新设置。").arg(it.key())
+                : tr("“%1” 已被其他程序或系统占用，请换一个。").arg(it.key()));
+    }
+    if (m_settingsEditor)
+        m_settingsEditor->plugins()->setSettingHotkeyErrors(m_settingHotkeyErrors);
 }
 
 void App::commandHotkey(const QString& keys)
@@ -4697,11 +4763,34 @@ void App::setClipboardPaused(bool paused)
     m_clipboard->setState(m_settings.clipboard, m_clipboardPaused, m_clipboardShortcut);
 }
 
+void App::setContentIndexPaused(bool paused)
+{
+    if (m_settings.contentIndexPaused == paused)
+        return;
+    Settings settings = m_settings;
+    settings.contentIndexPaused = paused;
+    settings.settle(); // no 暂停 for an index that is off
+    if (settings == m_settings)
+        return;
+    settings.save();
+    settingsEdited(settings);
+    if (m_settingsEditor)
+        m_settingsEditor->setSettings(m_settings);
+    if (paused) {
+        m_messages->showNotification(tr("已暂停建立内容索引"),
+            tr("已收录的文件会留着，在托盘菜单或设置里继续，就从停下的地方接着读。"));
+    }
+}
+
 void App::reloadSettings()
 {
     const QString file = Settings::filePath();
     if (!m_settingsWatcher.files().contains(file))
         m_settingsWatcher.addPath(file); // editors that save by replacing the file drop the watch
+    // Our own save still on its way (ini::write): the file changes again when
+    // it is written, and is read then. Not waited for here, on the GUI thread.
+    if (ini::pending(file))
+        return;
     Settings fresh;
     fresh.load();
     if (fresh == m_settings)
@@ -4717,10 +4806,18 @@ void App::reloadSettings()
         applyIndexAccess();
 }
 
-void App::settingsEdited(const Settings& settings)
+void App::settingsEdited(const Settings& edited)
 {
+    Settings settings = edited;
+    settings.settle(); // the content index turned off: its 暂停 goes with it
+    const bool settled = !(settings == edited);
     const bool accessChanged = settings.indexAccess != m_settings.indexAccess;
     m_settings = settings;
+    if (settled) {
+        m_settings.save();
+        if (m_settingsEditor)
+            m_settingsEditor->setSettings(m_settings);
+    }
     applySettings(false);
     if (m_onboardingEditor)
         m_onboardingEditor->setSettings(m_settings);
@@ -4844,6 +4941,7 @@ void App::showSettingsNow(const std::function<void(QQuickWindow*)>& at)
         connect(editor, &SettingsEditor::recordingHotkeyChanged, this, &App::applyPastePlainHotkey);
         connect(editor, &SettingsEditor::recordingHotkeyChanged, this, &App::applyCommandHotkeys);
         editor->plugins()->setCommandHotkeyErrors(m_commandHotkeyErrors);
+        editor->plugins()->setSettingHotkeyErrors(m_settingHotkeyErrors);
         // Queued: the recorder that sent the keys stops first, then its list is made again.
         connect(editor, &SettingsEditor::clipboardEntryHotkeyRequested, this, &App::setEntryHotkey, Qt::QueuedConnection);
         editor->setClipboardEntryHotkeys(entryHotkeyRows());
@@ -5020,6 +5118,10 @@ void App::showSettingsNow(const std::function<void(QQuickWindow*)>& at)
             // last walk (no paths: they name the user).
             context[u"index_scope"_s] = m_foldersInEffect ? u"folders"_s : u"whole-disks"_s;
             context[u"index_scope_setting"_s] = m_settings.indexScope;
+            // 搜索范围's disks: all, or those checked ("C:", "D:").
+            context[u"index_drives_setting"_s] = m_settings.selectedDrives
+                ? QJsonValue(QJsonArray::fromStringList(*m_settings.selectedDrives)) : QJsonValue(u"all"_s);
+            context[u"include_removable_drives"_s] = m_settings.includeRemovableDrives;
             context[u"folder_verify_hours"_s] = m_settings.folderVerifyHours;
             context[u"chosen_folder_count"_s] = static_cast<int>(m_settings.indexFolders.size());
             QJsonArray chosen;
@@ -5055,6 +5157,10 @@ void App::showSettingsNow(const std::function<void(QQuickWindow*)>& at)
                         {u"enabled"_s, m_pluginHost->catalog().enabled(e.id)}, {u"usable"_s, e.usable()}});
                 context[u"plugins"_s] = plugins;
             }
+            // Why a plugin is behind (2026-11-30: one 16 versions old): the
+            // switches, the last check and each plugin against the list.
+            context[u"updates"_s] = QJsonObject {{u"app_automatic"_s, m_settings.autoUpdate},
+                {u"plugins"_s, m_pluginUpdates ? m_pluginUpdates->facts() : QJsonObject()}};
             const QString dataFolder = Settings::dataDir();
             const QString serviceFolder = QDir(QString::fromStdWString(win32::expandEnvironment(L"%ProgramData%")))
                                               .filePath(u"WinShun"_s);
@@ -5092,6 +5198,37 @@ void App::showSettingsNow(const std::function<void(QQuickWindow*)>& at)
                         {u"type"_s, placement.seeks ? u"HDD-or-unknown"_s : u"SSD"_s}});
                 }
                 context[u"disks"_s] = disks;
+                // Every local drive, and whether the index holds it: "a file on
+                // D: is not found" is told from here (no labels: they may name
+                // the user or their work).
+                QJsonArray drives;
+                const std::vector<std::wstring> indexedRoots = index->volumeRoots();
+                const DWORD mask = ::GetLogicalDrives();
+                for (int i = 2; i < 26; ++i) {
+                    if (!(mask & (1u << i)))
+                        continue;
+                    const wchar_t root[] = {static_cast<wchar_t>(L'A' + i), L':', L'\\', 0};
+                    const UINT type = ::GetDriveTypeW(root);
+                    if (type != DRIVE_FIXED && type != DRIVE_REMOVABLE)
+                        continue;
+                    const std::wstring_view letter(root, 2);
+                    wchar_t fileSystem[MAX_PATH + 1] {};
+                    const bool ready = ::GetVolumeInformationW(root, nullptr, 0, nullptr, nullptr, nullptr, fileSystem, MAX_PATH + 1);
+                    const DWORD notReady = ready ? ERROR_SUCCESS : ::GetLastError(); // locked (BitLocker), no media
+                    wchar_t device[MAX_PATH] {};
+                    const std::wstring name(letter);
+                    const bool subst = ::QueryDosDeviceW(name.c_str(), device, MAX_PATH) > 0
+                        && std::wstring_view(device).starts_with(L"\\??\\");
+                    drives.append(QJsonObject {{u"root"_s, QString::fromWCharArray(root, 2)},
+                        {u"type"_s, type == DRIVE_REMOVABLE ? u"removable"_s : u"fixed"_s},
+                        {u"external"_s, type == DRIVE_FIXED && isExternalVolume(letter)},
+                        {u"subst"_s, subst},
+                        {u"file_system"_s, QString::fromWCharArray(fileSystem)},
+                        {u"not_ready_error"_s, static_cast<qint64>(notReady)},
+                        {u"indexed"_s, std::ranges::any_of(indexedRoots,
+                                           [&](const std::wstring& r) { return win32::equalsIgnoreCase(r, letter); })}});
+                }
+                context[u"drives"_s] = drives;
                 // How the displays are set up, off the UI thread (the event log, the drivers' keys).
                 QJsonObject display = context[u"display"_s].toObject();
                 display[u"monitors"_s] = diagnostics::monitors();
@@ -5099,6 +5236,9 @@ void App::showSettingsNow(const std::function<void(QQuickWindow*)>& at)
                 display[u"driver_settings"_s] = diagnostics::driverSettings();
                 display[u"display_events"_s] = diagnostics::displayEvents();
                 context[u"display"_s] = display;
+                // Who may refuse to start Win顺's programs (a plugin's "错误 5").
+                context[u"security"_s] = QJsonObject {{u"products"_s, diagnostics::securityProducts()},
+                    {u"blocks"_s, diagnostics::programBlocks()}};
                 const auto exported = diagnostics::exportArchive(*log, dataFolder, serviceFolder, std::move(context));
                 QMetaObject::invokeMethod(this, [this, exported] {
                     m_diagnosticsExporting = false;
@@ -5336,6 +5476,8 @@ void App::refreshContentIndexStatus()
         return;
     }
     QString status;
+    QString tone = u"ok"_s;
+    double progress = -1;
     if (m_settings.contentSearch && m_settings.contentIndex) {
         const ContentIndex::Stats stats = m_index->contentIndex()->stats();
         // This PC's files alone: the network locations' are told on their cards (GitHub #114).
@@ -5343,21 +5485,47 @@ void App::refreshContentIndexStatus()
         for (const remotecontent::Indexer::Status& s : m_index->shareContent())
             remote += s.progress.indexed;
         const int files = static_cast<int>(stats.documents - std::min(remote, stats.documents));
-        if (m_index->readingContent())
+        const ContentIndexer::Progress pass = m_index->contentIndexer()->progress();
+        const auto number = [](std::size_t n) { return QLocale().toString(static_cast<qulonglong>(n)); };
+        const bool reading = m_index->readingContent();
+        if (m_settings.contentIndexPaused) {
+            // What it read stays; 继续 goes on with the rest. What the pass cut
+            // short had left (not known after a restart: none ran since).
+            tone = u"idle"_s;
+            status = tr("已暂停，已收录 %Ln 个文件", nullptr, files);
+            if (pass.total > pass.done)
+                status += tr("，还有 %1 个没读").arg(number(pass.total - pass.done));
+        } else if (m_index->contentIndexer()->status().waitingForIdle) {
+            // Built only while the computer is idle, and someone uses it: the
+            // round waits, what it read is kept (ContentIndexer::setIdleOnly).
+            tone = u"idle"_s;
+            status = tr("已收录 %Ln 个文件，还有 %1 个等电脑空闲时读", nullptr, files)
+                         .arg(number(pass.total - std::min(pass.done, pass.total)));
+        } else if (reading) {
+            tone = u"busy"_s;
             status = tr("正在建立索引… 已收录 %Ln 个文件", nullptr, files)
-                + tr("，这一轮读到 %1 / %2")
-                      .arg(QLocale().toString(static_cast<qulonglong>(m_index->contentIndexer()->progress().done)),
-                          QLocale().toString(static_cast<qulonglong>(m_index->contentIndexer()->progress().total)));
-        else if (files == 0)
+                + tr("，这一轮读到 %1 / %2").arg(number(pass.done), number(pass.total));
+            if (pass.total > 0)
+                progress = std::min(1.0, static_cast<double>(pass.done) / static_cast<double>(pass.total));
+        } else if (files == 0 && m_index->contentDisks() == std::optional<std::size_t>(0)) {
+            // Every disk walked (no index service, no administrator rights)
+            // or none of them NTFS: it would wait for good (IndexService::contentDisks).
+            tone = u"warn"_s;
+            status = tr("没有能建立内容索引的磁盘：只收录 NTFS 磁盘，而且要用索引服务或管理员身份来读（磁盘 → 索引方式）");
+        } else if (files == 0) {
+            tone = u"idle"_s;
             status = tr("文件索引一建好，就开始建立");
-        else
+        } else {
             status = tr("已收录 %Ln 个文件，占用 %1 磁盘空间", nullptr, files)
                          .arg(QLocale().formattedDataSize(static_cast<qint64>(stats.segmentBytes + stats.textBytes), 0,
                              QLocale::DataSizeTraditionalFormat));
-        if (stats.pending > 0 && !m_index->readingContent())
-            status += tr("；%Ln 个文件有改动，稍后更新", nullptr, static_cast<int>(stats.pending));
+        }
+        if (stats.pending > 0 && !reading) {
+            status += m_settings.contentIndexPaused ? tr("；%Ln 个文件有改动，继续后更新", nullptr, static_cast<int>(stats.pending))
+                                                     : tr("；%Ln 个文件有改动，稍后更新", nullptr, static_cast<int>(stats.pending));
+        }
     }
-    m_settingsEditor->setContentIndexStatus(status);
+    m_settingsEditor->setContentIndexStatus(status, tone, progress);
 }
 
 // 〔现在就归还〕: this process and Win顺's own under it, busy or not (what the
@@ -9019,6 +9187,15 @@ void App::showTrayMenu()
             text = tr("索引服务未连接，只索引选中的文件夹");
         items.insert(at + 1, {AccessInfo, text, false, false});
     }
+    // The content index being built (a big round, not the few files written
+    // lately), or paused: 暂停 / 继续 from here too, for a laptop running hot.
+    if (m_settings.contentSearch && m_settings.contentIndex) {
+        const ContentIndexer::Status content = m_index->contentIndexer()->status();
+        if (m_settings.contentIndexPaused || (content.reading && content.total >= activity::kBigRound)) {
+            const auto at = std::ranges::find_if(items, [](const shell::MenuItem& i) { return i.id == RebuildCommand; });
+            items.insert(at, {PauseContentIndexCommand, tr("暂停建立内容索引"), m_settings.contentIndexPaused});
+        }
+    }
     // The plugins' submenus (trayMenu: the screenshot's), under the
     // clipboard's: what each said as the icon was pressed (prefetchTrayMenus).
     std::vector<std::pair<QString, QString>> pluginChoices; // PluginMenuCommand + i: the plugin, its entry
@@ -9080,7 +9257,7 @@ void App::showTrayMenu()
         switch (item.id) {
         case ShowCommand: glyph = 0xE721; break;
         case ClipboardCommand: glyph = 0xE77F; break;
-        case PauseClipboardCommand: glyph = 0xE769; break;
+        case PauseClipboardCommand: case PauseContentIndexCommand: glyph = 0xE769; break;
         case IndexInfo: glyph = 0xE968; break;
         case ContentInfo: glyph = 0xE8A5; break;
         case AccessInfo: glyph = 0xE7BA; break;
@@ -9121,6 +9298,9 @@ void App::showTrayMenu()
         break;
     case PauseClipboardCommand:
         setClipboardPaused(!m_clipboardPaused);
+        break;
+    case PauseContentIndexCommand:
+        setContentIndexPaused(!m_settings.contentIndexPaused);
         break;
     case RebuildCommand:
         m_index->rebuild();
@@ -9579,7 +9759,6 @@ void App::refreshIndexAccess()
     state.serviceUnsafeLocation = state.serviceInstalled && ntfs::ServiceVolumeAccess::registeredInUnsafeLocation();
     state.serviceBusy = m_serviceBusy;
     state.serviceMessage = m_serviceMessage;
-    state.serviceRepair = m_serviceRepair;
     state.serviceUpdate = state.serviceInstalled && !state.serviceUnsafeLocation && serviceUpdateDue();
     state.serviceVersion = m_serviceVersionSeen;
     switch (kind) {
@@ -9636,7 +9815,6 @@ void App::installIndexService(bool install)
 {
     if (m_serviceBusy)
         return;
-    m_serviceRepair.clear();
     // A Scoop copy is registered through its "current" (the service records where it was installed from).
     const QString exe = scoop::stablePath(QCoreApplication::applicationDirPath() + u"/WinShunService.exe"_s);
     if (!QFile::exists(exe)) {
@@ -9663,29 +9841,10 @@ void App::installIndexService(bool install)
                     if (!code) {
                         m_serviceMessage = tr("没有进行：需要管理员权限（在 UAC 里选“是”）");
                     } else if (*code != 0) {
-                        // No protected folder would take it: say which folders
-                        // and why, all of them, with the commands that put
-                        // every one right (GitHub #504: one at a time, the
-                        // next only showed after the first was fixed).
-                        std::vector<svcloc::Weakness> weak;
-                        if (install && *code == ERROR_ACCESS_DENIED && !svcloc::pathProtected(exe.toStdWString())
-                            && !(weak = svcloc::protectedDirWeaknesses(svcloc::protectedServiceDirs())).empty()) {
-                            for (const svcloc::Weakness& each : weak)
-                                qWarning().noquote() << u"service: cannot be installed: %1 kind %2 sid %3 mask 0x%4 error %5 (%6 entries)"_s
-                                    .arg(QString::fromStdWString(each.path)).arg(static_cast<int>(each.kind))
-                                    .arg(QString::fromStdWString(each.sid)).arg(each.mask, 8, 16, u'0')
-                                    .arg(each.error).arg(each.grants.size());
-                            m_serviceMessage = SettingsEditor::serviceBlockedMessage(weak);
-                            QStringList commands;
-                            for (const std::wstring& command : svcloc::repairCommands(weak))
-                                commands.append(QString::fromStdWString(command));
-                            m_serviceRepair = commands.join(u'\n');
-                        } else {
-                            m_serviceMessage = (update ? tr("更新索引服务失败（错误 %1）")
-                                    : install          ? tr("安装索引服务失败（错误 %1）")
-                                                       : tr("卸载索引服务失败（错误 %1）"))
-                                                   .arg(*code);
-                        }
+                        m_serviceMessage = (update ? tr("更新索引服务失败（错误 %1）")
+                                : install          ? tr("安装索引服务失败（错误 %1）")
+                                                   : tr("卸载索引服务失败（错误 %1）"))
+                                               .arg(*code);
                     } else if (install) {
                         m_serviceMessage = update ? tr("索引服务已更新。")
                                                   : tr("索引服务已安装并启动。以后换了新版本的 Win顺，会提醒你点一下更新它。");
@@ -10068,10 +10227,13 @@ void App::createPluginHost()
     options.appearance = pluginLook();
     // What an earlier run kept aside for a plugin that was running, and what an
     // interrupted swap left: before the host can start anything.
-    PluginUpdates::prepare(dataDir, options.userPluginDir, QStringLiteral(WINSHUN_VERSION), [this](const QString& id) {
-        const PluginConfig* c = m_settings.plugin(id);
-        return std::pair<bool, QStringList>(c && c->enabled, c ? c->confirmed : QStringList());
-    });
+    const QList<plugin::updates::Applied> applied
+        = PluginUpdates::prepare(dataDir, options.userPluginDir, QStringLiteral(WINSHUN_VERSION), [this](const QString& id) {
+              const PluginConfig* c = m_settings.plugin(id);
+              return std::pair<bool, QStringList>(c && c->enabled, c ? c->confirmed : QStringList());
+          });
+    m_pluginsUpdatedAtStart = static_cast<int>(
+        std::ranges::count_if(applied, [](const plugin::updates::Applied& a) { return !a.dropped && a.error.isEmpty(); }));
     m_pluginHost = std::make_unique<plugin::Host>(options);
     m_pluginKeyRelay = std::make_unique<PluginHotkeys>([this](const QString& owner, const QString& key) {
         if (owner == kCommandKeysOwner)
@@ -10088,7 +10250,7 @@ void App::createPluginHost()
         m_pluginUpdates = std::make_unique<PluginUpdates>(m_pluginHost.get(), updateOptions);
         m_pluginUpdates->setBusy([this] { return m_pluginRecoveryBusy || (m_updater && !m_updater->installStage().isEmpty()); });
         m_pluginUpdates->setPolicy(m_settings.pluginDeveloperMode, m_settings.plugins);
-        m_pluginUpdates->setAutomatic(m_settings.autoUpdate);
+        m_pluginUpdates->setAutomatic(m_settings.pluginAutoUpdate);
         // A newer version that asks for permissions the user has not agreed to,
         // of a plugin that is on: told once per version, not over the settings
         // window (it shows them there).
@@ -10149,8 +10311,10 @@ void App::createPluginHost()
     }
     connect(&m_pluginHost->catalog(), &plugin::Catalog::changed, this, &App::pluginsChanged);
     connect(m_pluginHost.get(), &plugin::Host::stateChanged, this, [this](const QString& id) {
-        if (!m_pluginHost->catalog().enabled(id))
+        if (!m_pluginHost->catalog().enabled(id)) {
             m_pluginKeyRelay->remove(id);
+            setPluginHotkeyErrors(id, {});
+        }
         // A deferred install completed later from the regular plugin page.
         if (!m_onboarding && id == u"winshun.capture" && m_settings.onboardingCapturePending
             && m_pluginHost->catalog().enabled(id)
@@ -10179,6 +10343,7 @@ void App::createPluginHost()
     });
     connect(m_pluginHost.get(), &plugin::Host::processExited, this, [this](const QString& id) {
         m_pluginKeyRelay->remove(id);
+        setPluginHotkeyErrors(id, {});
         m_pluginTapActions.erase(id);
         if (id == kScreenshotPlugin && m_captureSurface)
             m_captureSurface->close();
@@ -10188,7 +10353,10 @@ void App::createPluginHost()
     connect(m_pluginHost.get(), &plugin::Host::disabledAfterCrashes, this, [this](const QString& id) {
         const plugin::Entry* e = m_pluginHost->catalog().find(id);
         const QString name = e && e->manifest ? e->manifest->name.pick(m_language) : id;
-        m_messages->showNotification(tr("插件已停用"), tr("“%1” 连续崩溃，已停用。详见 plugins.log。").arg(name));
+        const plugin::Host::State state = m_pluginHost->state(id);
+        m_messages->showNotification(tr("插件已停用"), state.startFailed
+                ? tr("“%1” 启动不了，已停用：%2").arg(name, state.error)
+                : tr("“%1” 连续崩溃，已停用。详见 plugins.log。").arg(name));
     });
     connect(m_pluginHost.get(), &plugin::Host::reloaded, this, [this](const QString& id) {
         const plugin::Entry* e = m_pluginHost->catalog().find(id);
@@ -10233,6 +10401,11 @@ void App::createPluginHost()
         if (m_pluginHost && m_pluginHost->catalog().enabled(id))
             showLauncher(text);
     });
+    // 翻译's 打开本地模型: the other card, in the settings window it was
+    // clicked in (the library's entry when that plugin is not installed).
+    connect(m_pluginHost.get(), &plugin::Host::statusCard, this, [this](const QString&, const QString& card) { showPluginSettings(card); });
+    // 本地模型's 复制接口地址: put on the clipboard as a row's Copy is.
+    connect(m_pluginHost.get(), &plugin::Host::statusCopy, this, [](const QString&, const QString& text) { shell::copyText(text); });
     // Its winshun/tool calls: the plugins' own tools, made when first asked.
     plugin::ToolBridge bridge;
     bridge.call = [this](std::uint64_t callId, const QString& client, const QString& tool, const QJsonObject& arguments,

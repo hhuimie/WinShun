@@ -550,6 +550,7 @@ private:
     void applyWinKeyedHotkeys(); // the launcher's and the folder menu's, either of which may be a Win+S or Win+V
     void giveBackWinKey(const QString& letter); // "S" or "V": out of DisabledHotkeys, whoever put it there
     void setClipboardPaused(bool paused);
+    void setContentIndexPaused(bool paused); // the tray menu's 暂停建立内容索引, as the settings' 暂停 / 继续
     void showClipboardSettings(); // the settings window on its 剪贴板 page
     void showShortcutSettings(); // ... on its overview of all shortcuts (the shortcut panels' last row)
     void showWebSettings(); // ... on its 网页搜索 page (a web row's menu)
@@ -769,7 +770,6 @@ private:
     bool m_accessTakenFromTask = false; // the mode was taken over from an old elevated task: said in the settings
     bool m_foldersInEffect = false; // only the chosen folders are indexed (foldersInEffect), as last applied
     QString m_serviceMessage; // ... and how installing or uninstalling the service went
-    QString m_serviceRepair; // the commands that let it be installed, when a folder's permissions stopped it
     bool m_serviceBusy = false; // WinShunService.exe --install / --uninstall running
     QString m_indexDir; // where the index files are, '/' separated
     QString m_indexFolder; // the [Index] Folder setting m_indexDir stands for
@@ -1134,6 +1134,10 @@ private:
     std::vector<EntryHotkey> m_entryHotkeys; // registered (applyEntryHotkeys)
     QList<Settings::CommandHotkey> m_commandHotkeys; // registered (applyCommandHotkeys)
     QHash<QString, QString> m_commandHotkeyErrors; // "plugin/command" -> why its keys do not work
+    // "plugin/key" (normalized) -> why a key a plugin asked for itself
+    // (register_hotkeys) does not work; shown under its setting (GitHub #518).
+    QHash<QString, QString> m_settingHotkeyErrors;
+    void setPluginHotkeyErrors(const QString& owner, const QJsonObject& errors);
     QHash<qint64, QString> m_entryHotkeyErrors; // an entry -> why its keys do not work
     // Keys refused as they were recorded (another entry's, Win顺's own): the
     // entry and why, shown beside it until the next keys.
@@ -1159,6 +1163,7 @@ private:
     QString m_mcpPipe; // StartOptions::mcpPipe; empty: the user's
     QString m_pluginRecoveryMessage;
     bool m_pluginRecoveryBusy = false;
+    int m_pluginsUpdatedAtStart = 0; // what PluginUpdates::prepare put in place, for the "updated" notice
     QString m_renderer; // the one in use; changing it takes a restart
     QString m_language; // resolved: zh or en
     QTranslator m_translator; // English; the source strings are Chinese

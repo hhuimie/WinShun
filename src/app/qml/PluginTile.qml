@@ -34,20 +34,18 @@ Rectangle {
     required property bool aiEnabled
     required property string elevation
     required property string elevationNote
-    required property string staged // a newer version downloaded, waiting for the next start
+    required property string staged // a newer version downloaded, put in place when the user is away (PluginUpdates)
     required property string report // what its running process says of its work (winshun/status)
     required property string reportTone
     required property real progress
     required property var reportActions
-    required property string elevationProblem // why the last 确认 did not work
     property bool marked: false // just opened for (PluginsSection.reveal)
 
     readonly property real dpr: Screen.devicePixelRatio // one Screen attached object for all its items (GitHub #111)
     readonly property real pad: 14
     // Starting, waiting for a yes, or broken: said on the tile. Running or ready is only in the tip.
     readonly property bool noteworthy: tone === "busy" || tone === "warn" || tone === "error"
-    readonly property bool elevationShown: elevation === "unconfirmed" || elevation === "changed" || elevation === "unavailable"
-                                           || elevation === "confirming" || elevation === "host"
+    readonly property bool elevationShown: elevation === "host"
     readonly property var shownKeywords: keywords.filter(k => k.keyword.length > 0).slice(0, 3)
     readonly property string infoText: {
         const lines = []
@@ -303,7 +301,7 @@ Rectangle {
             progress: tile.progress
         }
 
-        Column { // `elevated` waits for the user (or cannot be): why, what the last 确认 came to, and the one click
+        Column { // `elevated` while Win顺 runs with normal rights: how it is, and the one click
             visible: tile.elevationShown
             width: parent.width
             spacing: 6
@@ -312,29 +310,11 @@ Rectangle {
                 width: parent.width
                 text: tile.elevationNote
                 textFormat: Text.PlainText
-                color: tile.elevation === "host" ? Theme.subtext : Theme.caution // nothing wrong: how it is
+                color: Theme.subtext // nothing wrong: how it is
                 font.pixelSize: Theme.fontCaption
                 wrapMode: Text.Wrap
                 maximumLineCount: 3
                 elide: Text.ElideRight
-            }
-            Text {
-                objectName: "elevationProblem"
-                visible: tile.elevationProblem.length > 0
-                width: parent.width
-                text: tile.elevationProblem
-                textFormat: Text.PlainText
-                color: Theme.danger
-                font.pixelSize: Theme.fontCaption
-                wrapMode: Text.Wrap
-            }
-            FlatButton {
-                dpr: tile.dpr
-                objectName: "elevationConfirm"
-                visible: tile.elevation === "unconfirmed" || tile.elevation === "changed"
-                implicitHeight: 28
-                text: tile.elevationProblem.length > 0 ? qsTr("再试一次") : qsTr("确认")
-                onClicked: tile.plugins.confirmElevation(tile.pluginId)
             }
             FlatButton {
                 dpr: tile.dpr
@@ -374,7 +354,7 @@ Rectangle {
                     target: stagedHover.hovered ? stagedButton : null
                     dpr: tile.dpr
                     maxWidth: 320
-                    text: qsTr("新版本已经下载好。现在更新会先停一下这个插件；不点的话，下次启动 Win顺 时自动换上")
+                    text: qsTr("新版本已经下载好。现在更新会先停一下这个插件；不点的话，等你离开电脑、它闲着时自动换上")
                 }
             }
         }

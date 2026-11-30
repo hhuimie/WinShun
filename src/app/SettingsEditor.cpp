@@ -15,7 +15,6 @@
 #include "ClipImport.h"
 #include "CliSetup.h"
 #include "ScoopInstall.h"
-#include "ServiceLocation.h"
 #include "CommandLine.h"
 #include "Crawler.h"
 #include "FavoritesSettings.h"
@@ -1250,61 +1249,6 @@ void SettingsEditor::setIndexAccess(const QString& mode)
     commit(); // the app restarts Win顺 with other rights, or switches in place (App::applyIndexAccess)
 }
 
-QString SettingsEditor::serviceBlockedMessage(const svcloc::Weakness& weak)
-{
-    const QString folder = QString::fromStdWString(weak.path);
-    const QString account = QString::fromStdWString(svcloc::accountName(weak.sid));
-    switch (weak.kind) {
-    case svcloc::Weakness::Kind::Owner:
-        return tr("无法安装索引服务：%1 的所有者是“%2”，不是管理员，普通程序也能改动它，服务放进去不安全。"
-                  "把所有者改回管理员组就能装：复制下面的命令，在“命令提示符（管理员）”里运行，再点一次安装。")
-            .arg(folder, account);
-    case svcloc::Weakness::Kind::Rights:
-        return tr("无法安装索引服务：“%2”可以修改 %1（正常只有管理员能改），服务放进去不安全。"
-                  "收回这项权限就能装：复制下面的命令，在“命令提示符（管理员）”里运行，再点一次安装。“%2”仍然可以读取和运行里面的程序。")
-            .arg(folder, account);
-    case svcloc::Weakness::Kind::NoAcl:
-    case svcloc::Weakness::Kind::Unreadable:
-    case svcloc::Weakness::Kind::None:
-        break;
-    }
-    return tr("无法安装索引服务：不能确认 %1 只有管理员能改，服务放进去不安全。请恢复它的默认权限后再试。").arg(folder);
-}
-
-QString SettingsEditor::serviceBlockedMessage(const std::vector<svcloc::Weakness>& weak)
-{
-    if (weak.size() == 1)
-        return serviceBlockedMessage(weak.front());
-    QStringList lines {tr("无法安装索引服务：下面几处普通程序也能改动（正常只有管理员能改），服务放进去不安全：")};
-    bool commands = false;
-    bool restore = false;
-    for (const svcloc::Weakness& each : weak) {
-        const QString folder = QString::fromStdWString(each.path);
-        const QString account = QString::fromStdWString(svcloc::accountName(each.sid));
-        switch (each.kind) {
-        case svcloc::Weakness::Kind::Owner:
-            lines.append(tr("· %1 的所有者是“%2”，不是管理员").arg(folder, account));
-            commands = true;
-            break;
-        case svcloc::Weakness::Kind::Rights:
-            lines.append(tr("· “%2”可以修改 %1").arg(folder, account));
-            commands = true;
-            break;
-        case svcloc::Weakness::Kind::NoAcl:
-        case svcloc::Weakness::Kind::Unreadable:
-        case svcloc::Weakness::Kind::None:
-            lines.append(tr("· 不能确认 %1 只有管理员能改").arg(folder));
-            restore = true;
-            break;
-        }
-    }
-    if (commands)
-        lines.append(tr("复制下面的命令，在“命令提示符（管理员）”里一次运行完，再点一次安装；原来能读取和运行的，仍然可以。"));
-    if (restore)
-        lines.append(tr("不能确认的那几处，请恢复它们的默认权限后再试。"));
-    return lines.join(u'\n');
-}
-
 void SettingsEditor::setIndexAccessState(const IndexAccessState& state)
 {
     emit drivesChanged();
@@ -1354,6 +1298,7 @@ void SettingsEditor::setContentSearch(bool on)
     if (m_settings.contentSearch == on)
         return;
     m_settings.contentSearch = on;
+    m_settings.settle(); // the content index cleared with it: its 暂停 too
     commit();
     emit sharesChanged(); // their cards say whether their contents are read (GitHub #114)
 }
@@ -1363,6 +1308,23 @@ void SettingsEditor::setContentIndex(bool on)
     if (m_settings.contentIndex == on)
         return;
     m_settings.contentIndex = on;
+    m_settings.settle(); // off: cleared, and read at once when on again
+    commit();
+}
+
+void SettingsEditor::setContentIndexPaused(bool paused)
+{
+    if (m_settings.contentIndexPaused == paused)
+        return;
+    m_settings.contentIndexPaused = paused;
+    commit();
+}
+
+void SettingsEditor::setContentIndexWhenIdle(bool on)
+{
+    if (m_settings.contentIndexWhenIdle == on)
+        return;
+    m_settings.contentIndexWhenIdle = on;
     commit();
 }
 
@@ -1390,11 +1352,13 @@ void SettingsEditor::setMonitor(HealthMonitor* monitor)
     emit monitorChanged();
 }
 
-void SettingsEditor::setContentIndexStatus(const QString& status)
+void SettingsEditor::setContentIndexStatus(const QString& status, const QString& tone, double progress)
 {
-    if (m_contentIndexStatus == status)
+    if (m_contentIndexStatus == status && m_contentIndexTone == tone && m_contentIndexProgress == progress)
         return;
     m_contentIndexStatus = status;
+    m_contentIndexTone = tone;
+    m_contentIndexProgress = progress;
     emit contentIndexStatusChanged();
 }
 
@@ -2338,6 +2302,14 @@ void SettingsEditor::setAutoUpdate(bool on)
     commit();
 }
 
+void SettingsEditor::setPluginAutoUpdate(bool on)
+{
+    if (m_settings.pluginAutoUpdate == on)
+        return;
+    m_settings.pluginAutoUpdate = on;
+    commit();
+}
+
 void SettingsEditor::setUsageReport(bool on)
 {
     if (m_settings.usageReport == on)
@@ -2779,6 +2751,14 @@ void SettingsEditor::setClipboardSearchBox(bool on)
     if (m_settings.clipboardSearchBox == on)
         return;
     m_settings.clipboardSearchBox = on;
+    commit();
+}
+
+void SettingsEditor::setClipboardSimple(bool on)
+{
+    if (m_settings.clipboardSimple == on)
+        return;
+    m_settings.clipboardSimple = on;
     commit();
 }
 

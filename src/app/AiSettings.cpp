@@ -911,6 +911,15 @@ std::vector<Entry> buildCatalog()
     add(boolean({"Content/Index", QT_TRANSLATE_NOOP("AiSettings", "建立内容索引"), "content", 4,
                     "Builds an index of the files' texts for faster content search. Reading every file takes minutes the first time and some disk space."},
         &Settings::contentIndex));
+    {
+        Entry& e = add(boolean({"Content/IndexPaused", QT_TRANSLATE_NOOP("AiSettings", "暂停建立内容索引"), "content", 4,
+                                   "Holds the content index: no file is read for it until this is off again, across restarts too; what it holds is kept and searched, and reading goes on from there. For a laptop running hot. Only while Content/Index is on (off clears it)."},
+            &Settings::contentIndexPaused));
+        e.rowTitle = QT_TRANSLATE_NOOP("AiSettings", "建立内容索引"); // its 暂停 / 继续 under that row
+    }
+    add(boolean({"Content/IndexWhenIdle", QT_TRANSLATE_NOOP("AiSettings", "只在电脑空闲时建立索引"), "content", 4,
+                    "The content index reads large batches of files (the first build, a folder copied in) only once nobody has used the computer for 5 minutes, on mains power with nothing full screen, and stops when someone does: what was read stays, the rest waits for the next idle time. A few files saved meanwhile are read at once as ever. For a laptop running hot."},
+        &Settings::contentIndexWhenIdle));
     add(sizeMB({"Content/MaxFileSizeMB", QT_TRANSLATE_NOOP("AiSettings", "文本和日志的大小上限"), "content", 4,
                    "Plain text and log files larger than this are not searched, in MB (1 KB is 0.001)."},
         ContentSizeLimits::Text));
@@ -988,6 +997,10 @@ std::vector<Entry> buildCatalog()
             {u"compact"_s, u"smaller type and rows"_s, QT_TRANSLATE_NOOP("AiSettings", "紧凑")},
             {u"standard"_s, u"the usual size"_s, QT_TRANSLATE_NOOP("AiSettings", "标准")},
             {u"roomy"_s, u"larger type and rows"_s, QT_TRANSLATE_NOOP("AiSettings", "宽松")}}));
+    add(boolean({"Clipboard/Simple", QT_TRANSLATE_NOOP("AiSettings", "简洁样式"), "clipboard", 0,
+                    "As Windows' own clipboard: each entry shows only what was copied (no type sign, source, time, screenshot tag or picture name), "
+                    "the window's buttons and its footer are hidden; their shortcuts still work."},
+        &Settings::clipboardSimple));
     add(choice({"Clipboard/PictureSize", QT_TRANSLATE_NOOP("AiSettings", "图片缩略图"), "clipboard", 0,
                    "How large a picture's thumbnail is in the clipboard list, and with it how high its row."},
         &Settings::clipboardPictureSize,
@@ -1112,9 +1125,12 @@ std::vector<Entry> buildCatalog()
     }
 
     // ---- 常规 ----
-    add(boolean({"Update/Automatic", QT_TRANSLATE_NOOP("AiSettings", "自动更新"), "general", -1,
-                    "Checks for new versions of Win顺 now and then, and installs plugin updates that ask for no new permissions."},
+    add(boolean({"Update/Automatic", QT_TRANSLATE_NOOP("AiSettings", "自动检查更新"), "general", -1,
+                    "Checks for new versions of Win顺 at start and every 10 minutes, and says so in the tray. Installing stays the user's click."},
         &Settings::autoUpdate));
+    add(boolean({"Update/Plugins", QT_TRANSLATE_NOOP("AiSettings", "自动更新插件"), "general", -1,
+                    "Plugin updates that ask for no new permissions are installed by themselves (a running plugin's when the user is away and it is idle), and come along when Win顺 updates."},
+        &Settings::pluginAutoUpdate));
     add(boolean({"Update/UsageReport", QT_TRANSLATE_NOOP("AiSettings", "发送匿名统计"), "general", -1,
                     "Once a day tells lcstp.com that this computer still uses Win顺, to count the users: a one-way hash of the computer's ID, the version and the Windows version. No files or personal information."},
         &Settings::usageReport));

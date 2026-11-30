@@ -3635,6 +3635,23 @@ private slots:
     // With no way to the journals and folders chosen, only they are indexed,
     // with the folders on the way to them by name; nothing else of their
     // disk, and no other disk.
+    // Every disk walked (no index service, no administrator rights): the
+    // content index follows none of them, and says so once the volumes are
+    // known (index_status' disks: 0, so that the semantic plugin and the
+    // settings name the index access rather than wait for good).
+    void contentDisksNoneWhenWalked()
+    {
+        QTemporaryDir tree;
+        QTemporaryDir store;
+        QVERIFY(makeScopeTree(tree.path()));
+        const QString t = QDir::toNativeSeparators(tree.path());
+        IndexService service(store.path(), walkedOptions(std::vector{t.toStdWString()}));
+        QVERIFY(!service.contentDisks()); // not known before the start
+        service.start();
+        QTRY_VERIFY_WITH_TIMEOUT(allReady(service), 30'000);
+        QTRY_VERIFY_WITH_TIMEOUT(service.contentDisks() == std::optional<std::size_t>(0), 10'000);
+    }
+
     void selectedDrivesRespectAnEmptySelection()
     {
         QVERIFY(volumeSelected(L"C:", std::nullopt));
@@ -3715,6 +3732,43 @@ private slots:
     // seconds (ContentIndexer::Timing::settle), not at the indexer's next look
     // at every file (Timing::interval). Reads the volume of %TEMP%: opt in,
     // elevated.
+    // The user's 暂停 ([Content] IndexPaused) reaches the content indexer as
+    // the service starts (before its first pass) and with each change, and
+    // leaves the content options alone (a change to them makes the next pass
+    // look at every file).
+    void contentPausedReachesTheIndexer()
+    {
+        QTemporaryDir store;
+        QVERIFY(store.isValid());
+        IndexService::Options options;
+        options.content.enabled = true;
+        options.contentPaused = true;
+        IndexService service(store.path(), options);
+        QVERIFY(service.contentIndexer()->userPaused());
+        const ContentIndexer::Options content = service.contentIndexer()->options();
+        options.contentPaused = false;
+        service.setOptions(options);
+        QVERIFY(!service.contentIndexer()->userPaused());
+        QVERIFY(service.contentIndexer()->options() == content);
+        options.contentPaused = true;
+        service.setOptions(options);
+        QVERIFY(service.contentIndexer()->userPaused());
+
+        // Idle time only, the same way: set at start, changed apart from the content options.
+        QVERIFY(!service.contentIndexer()->idleOnly());
+        options.contentWhenIdle = true;
+        service.setOptions(options);
+        QVERIFY(service.contentIndexer()->idleOnly());
+        QVERIFY(service.contentIndexer()->options() == content);
+        QTemporaryDir other;
+        QVERIFY(other.isValid());
+        IndexService idle(other.path(), options);
+        QVERIFY(idle.contentIndexer()->idleOnly());
+        options.contentWhenIdle = false;
+        idle.setOptions(options);
+        QVERIFY(!idle.contentIndexer()->idleOnly());
+    }
+
     void contentFollowsSavesWithLiveJournal_data()
     {
         QTest::addColumn<bool>("byRename");
@@ -15012,6 +15066,199 @@ private slots:
         QVERIFY(!content->knows(5));
     }
 
+    // The user's 暂停 ([Content] IndexPaused): no file read for the index and
+    // none taken from searches or shares' threads while it holds; what was
+    // read stays, and 继续 goes on with what is left at once (not after the
+    // minute a pass cut short waits), reading nothing it holds again. Apart
+    // from pause(), which the index folder's move ends with resume().
+    void contentIndexerUserPause()
+    {
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        const std::string rootName = wtf8::fromUtf16(wtf8::view(QDir::toNativeSeparators(tmp.path())));
+        auto index = std::make_shared<FileIndex>();
+        EntryId root = kNoEntry;
+        {
+            auto lock = index->writeLock();
+            root = index->addRoot(rootName);
+        }
+        const auto make = [&](const QString& name, const QString& text) {
+            QFile f(tmp.filePath(name));
+            if (!f.open(QIODevice::WriteOnly) || f.write(text.toUtf8()) < 0)
+                return kNoEntry;
+            auto lock = index->writeLock();
+            return index->add(root, name.toStdString(), 0);
+        };
+        const EntryId a = make(u"a.txt"_s, u"合同条款"_s);
+        const EntryId b = make(u"b.txt"_s, u"季度报告"_s);
+        auto content = std::make_shared<ContentIndex>(tmp.filePath(u"content"_s));
+        std::atomic<bool> ready {false};
+        ContentIndexer::Source source;
+        source.index = [&] { return index; };
+        source.volumes = [&] { return std::vector<ContentIndexer::Volume> {{rootName, false}}; };
+        source.ready = [&] { return ready.load(); };
+        ContentIndexer::Options options;
+        options.extensions = {u"txt"_s};
+        using namespace std::chrono_literals;
+        ContentIndexer indexer(content, source, options, {0ms, 0ms, 1h, 0ms});
+        const auto waitFor = [](const auto& done) {
+            for (int i = 0; i < 1000 && !done(); ++i)
+                std::this_thread::sleep_for(10ms);
+            return done();
+        };
+
+        // Paused before the first pass (as IndexService sets it at start).
+        indexer.setUserPaused(true);
+        QVERIFY(indexer.userPaused());
+        ready = true;
+        indexer.wake();
+        std::this_thread::sleep_for(300ms);
+        QCOMPARE(content->stats().documents, std::size_t {0});
+        QVERIFY(!indexer.reading());
+        QVERIFY(!indexer.mayReadRemote(true));
+        {
+            ContentIndexer::Intake intake(&indexer); // a search reads a file meanwhile: kept out
+            QVERIFY(!intake.take(a, {ContentIndexer::Outcome::Indexed, grams::ofPhrase(u"合同"_s), 1}, intake.since()));
+        }
+        QVERIFY(!content->knows(a));
+
+        // 继续: read at once.
+        indexer.setUserPaused(false);
+        QVERIFY(waitFor([&] { return content->knows(a) && content->knows(b) && !indexer.reading(); }));
+        QCOMPARE(matchesOf(*content, u"合同"_s), std::vector<EntryId> {a});
+
+        // Paused again: a file made meanwhile waits, what was read stays and is found.
+        indexer.setUserPaused(true);
+        const EntryId c = make(u"c.txt"_s, u"新的笔记"_s);
+        const EntryId made[] {c};
+        content->markChanged(made, made);
+        indexer.wake();
+        std::this_thread::sleep_for(300ms);
+        QVERIFY(!content->knows(c));
+        QCOMPARE(content->stats().documents, std::size_t {2});
+        QCOMPARE(matchesOf(*content, u"报告"_s), std::vector<EntryId> {b});
+
+        // The move's pause() and resume() leave the user's 暂停 as it is.
+        indexer.pause();
+        indexer.resume();
+        QVERIFY(indexer.userPaused());
+        std::this_thread::sleep_for(200ms);
+        QVERIFY(!content->knows(c));
+
+        // 继续 again: only the new file is read; the others keep their documents.
+        indexer.setUserPaused(false);
+        QVERIFY(waitFor([&] { return content->knows(c) && !indexer.reading(); }));
+        QCOMPARE(indexer.progress().total, std::size_t {1}); // that pass looked at c alone
+        QCOMPARE(content->stats().documents, std::size_t {3});
+        QCOMPARE(matchesOf(*content, u"笔记"_s), std::vector<EntryId> {c});
+        QCOMPARE(matchesOf(*content, u"合同"_s), std::vector<EntryId> {a});
+    }
+
+    void contentIndexerIdleOnly()
+    {
+        // Someone at the computer or not, as win32::userAway reads it.
+        const auto user = [](const wchar_t* who) { ::SetEnvironmentVariableW(L"WINSHUN_USER", who); };
+        const auto nobody = qScopeGuard([&] { user(nullptr); });
+        user(L"present");
+
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        const std::string rootName = wtf8::fromUtf16(wtf8::view(QDir::toNativeSeparators(tmp.path())));
+        auto index = std::make_shared<FileIndex>();
+        EntryId root = kNoEntry;
+        {
+            auto lock = index->writeLock();
+            root = index->addRoot(rootName);
+        }
+        const auto make = [&](const QString& name, const QString& text) {
+            QFile f(tmp.filePath(name));
+            if (!f.open(QIODevice::WriteOnly) || f.write(text.toUtf8()) < 0)
+                return kNoEntry;
+            auto lock = index->writeLock();
+            return index->add(root, name.toStdString(), 0);
+        };
+        // A large round: more files than are read at once while someone uses the computer.
+        const auto makeMany = [&](const QString& prefix) {
+            std::vector<EntryId> made;
+            for (std::size_t i = 0; i <= ContentIndexer::kIdleOnlyFew; ++i)
+                made.push_back(make(u"%1%2.txt"_s.arg(prefix).arg(i), u"批量文件 %1"_s.arg(i)));
+            return made;
+        };
+        const std::vector<EntryId> first = makeMany(u"a"_s);
+        auto content = std::make_shared<ContentIndex>(tmp.filePath(u"content"_s));
+        std::atomic<bool> ready {false};
+        ContentIndexer::Source source;
+        source.index = [&] { return index; };
+        source.volumes = [&] { return std::vector<ContentIndexer::Volume> {{rootName, false}}; };
+        source.ready = [&] { return ready.load(); };
+        ContentIndexer::Options options;
+        options.extensions = {u"txt"_s};
+        using namespace std::chrono_literals;
+        ContentIndexer::Timing timing;
+        timing.start = 0ms;
+        timing.gather = 0ms;
+        timing.interval = 1h;
+        timing.cooldown = 0ms;
+        timing.settle = 0ms;
+        timing.idleCheck = 20ms;
+        ContentIndexer indexer(content, source, options, timing);
+        const auto waitFor = [](const auto& done) {
+            for (int i = 0; i < 1000 && !done(); ++i)
+                std::this_thread::sleep_for(10ms);
+            return done();
+        };
+
+        // Someone uses the computer: the first build waits, every file of it listed.
+        indexer.setIdleOnly(true);
+        ready = true;
+        indexer.wake();
+        QVERIFY(waitFor([&] { return indexer.status().waitingForIdle; }));
+        QVERIFY(!indexer.reading());
+        QCOMPARE(content->stats().documents, std::size_t {0});
+        QCOMPARE(indexer.progress().total, first.size());
+        QVERIFY(!indexer.mayReadRemote(false)); // a share's round waits too, but not a few files of it
+        QVERIFY(indexer.mayReadRemote(true));
+        std::this_thread::sleep_for(200ms); // looked at every Timing::idleCheck meanwhile
+        QCOMPARE(content->stats().documents, std::size_t {0});
+
+        // Nobody there: read.
+        user(L"away");
+        QVERIFY(waitFor([&] { return content->stats().documents == first.size() && !indexer.reading(); }));
+        QVERIFY(!indexer.status().waitingForIdle);
+
+        // Someone back: a file saved is read at once, as ever.
+        user(L"present");
+        const EntryId saved = make(u"saved.txt"_s, u"新的笔记"_s);
+        const EntryId savedFiles[] {saved};
+        content->markChanged(savedFiles, savedFiles);
+        indexer.wake();
+        QVERIFY(waitFor([&] { return content->knows(saved) && !indexer.reading(); }));
+        QCOMPARE(indexer.progress().total, std::size_t {1});
+
+        // A large round begun while nobody was there stops when someone comes
+        // back. A search holds its readers: none has read a file when it stops.
+        user(L"away");
+        std::optional<ContentIndex::SearchGuard> search;
+        search.emplace(content.get());
+        const std::vector<EntryId> second = makeMany(u"b"_s);
+        content->markChanged(second, second);
+        indexer.wake();
+        QVERIFY(waitFor([&] { return indexer.reading(); }));
+        user(L"present");
+        QVERIFY(waitFor([&] { return !indexer.reading(); })); // at its next look at the user, 2 s at most
+        QVERIFY(indexer.status().waitingForIdle);
+        QCOMPARE(content->stats().documents, first.size() + 1);
+        QCOMPARE(indexer.progress().total, second.size());
+        search.reset();
+
+        // Turned off: the round goes on now, someone there or not.
+        indexer.setIdleOnly(false);
+        QVERIFY(waitFor(
+            [&] { return content->stats().documents == first.size() + 1 + second.size() && !indexer.reading(); }));
+        QVERIFY(!indexer.status().waitingForIdle);
+        QCOMPARE(matchesOf(*content, u"批量"_s).size(), first.size() + second.size());
+    }
+
     void contentIndexerFollowsFiles()
     {
         // A volume whose root is a real folder, so the indexer reads real files.
@@ -20065,9 +20312,9 @@ private slots:
     // and DACL cases below are the heart of the local privilege-escalation fix.
     void protectedLocationJudgment()
     {
-        // A security descriptor built from SDDL, judged in one of the three
-        // roles. unsafe = a non-admin could change it (Object) / plant a file
-        // beside the exe (Parent) / replace the child in it (Parent, Ancestor).
+        // A security descriptor built from SDDL, judged in one of the two
+        // roles. unsafe = a non-admin could change it (Object) / plant or
+        // swap a file beside the exe (Parent).
         const auto unsafe = [](const wchar_t* sddl, svcloc::Role role) -> bool {
             PSECURITY_DESCRIPTOR sd = nullptr;
             [&] { QVERIFY2(::ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, SDDL_REVISION_1, &sd, nullptr),
@@ -20092,43 +20339,26 @@ private slots:
         QVERIFY(unsafe(L"O:BAD:P(A;;FA;;;SY)(A;;FA;;;AU)", Role::Object));
         QVERIFY(unsafe(L"O:BAD:P(A;;FA;;;SY)(A;;FW;;;WD)", Role::Object)); // Everyone, write
         QVERIFY(unsafe(L"O:BAD:P(A;;FA;;;SY)(A;;FA;;;CO)", Role::Object)); // CREATOR OWNER
-        // A non-administrator owner can rewrite the DACL: unsafe, either role.
+        // A non-administrator owner can rewrite the DACL: unsafe, either role (Parent below).
         QVERIFY(unsafe(L"O:S-1-5-21-1-2-3-1001D:P(A;;FA;;;SY)(A;;FA;;;BA)", Role::Object));
-        QVERIFY(unsafe(L"O:S-1-5-21-1-2-3-1001D:P(A;;FA;;;SY)(A;;FA;;;BA)", Role::Ancestor));
         // Deny aces do not grant; inherit-only aces do not apply here: safe.
         QVERIFY(!unsafe(L"O:BAD:P(D;;FA;;;BU)(A;;FA;;;SY)(A;;FA;;;BA)", Role::Object));
         QVERIFY(!unsafe(L"O:BAD:P(A;OICIIO;FA;;;WD)(A;;FA;;;SY)(A;;FA;;;BA)", Role::Object));
-        // The default C:\ : users may create a *folder* (0x4) but not delete a
-        // child. As an ancestor it is safe (or every path would be unsafe); as
-        // an object (a folder that is itself the exe's folder) it is not.
+        // The exe's own folder must not let anyone else add a file (a DLL the
+        // loader would take before System32's) or a folder: the default C:\
+        // and a ProgramData-like folder (users may add files and folders, but
+        // not delete others') are no place for it.
         const wchar_t* rootLike
             = L"O:SYD:P(A;OICIIO;GA;;;CO)(A;OICI;GA;;;SY)(A;OICI;GA;;;BA)(A;OICI;0x1200a9;;;BU)(A;CI;0x000004;;;AU)";
-        QVERIFY(!unsafe(rootLike, Role::Ancestor));
         QVERIFY(unsafe(rootLike, Role::Object));
-        // The exe's own folder must not let anyone else add a file (a DLL the
-        // loader would take before System32's) or a folder: the C:\ above,
-        // or a ProgramData-like folder (users may add files and folders, but
-        // not delete others'), is fine further up, not as the exe's folder.
         QVERIFY(unsafe(rootLike, Role::Parent));
         const wchar_t* programDataLike = L"O:SYD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICIIO;GA;;;CO)"
                                          L"(A;OICI;0x1200a9;;;BU)(A;CI;0x116;;;BU)";
-        QVERIFY(!unsafe(programDataLike, Role::Ancestor));
         QVERIFY(unsafe(programDataLike, Role::Parent));
         QVERIFY(unsafe(L"O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x1200a9;;;BU)(A;;0x2;;;BU)", Role::Parent)); // add a file
         QVERIFY(!unsafe(L"O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x1200a9;;;BU)", Role::Parent)); // read/run only
         QVERIFY(unsafe(L"O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x10000;;;BU)", Role::Parent)); // delete it
         QVERIFY(unsafe(L"O:S-1-5-21-1-2-3-1001D:P(A;;FA;;;SY)(A;;FA;;;BA)", Role::Parent));
-        // A drive's root (GitHub #504): users who may Modify it (delete it
-        // too, which a root cannot be) cannot swap Program Files; deleting a
-        // child, changing its permissions or its owner can. Below the root,
-        // Modify still lets a folder be renamed: unsafe.
-        const wchar_t* rootModify = L"O:BAD:(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)"
-                                    L"(A;;0x1301bf;;;AU)(A;OICIIO;0x1301bf;;;AU)(A;;0x4;;;AU)";
-        QVERIFY(!unsafe(rootModify, Role::Root));
-        QVERIFY(unsafe(rootModify, Role::Ancestor));
-        QVERIFY(unsafe(L"O:BAD:(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;;FA;;;AU)", Role::Root)); // full control: delete a child
-        QVERIFY(unsafe(L"O:BAD:(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;;0x40000;;;AU)", Role::Root)); // its permissions
-        QVERIFY(unsafe(L"O:S-1-5-21-1-2-3-1001D:(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)", Role::Root)); // its owner
 
         // A NULL DACL grants everyone everything, even with an admin owner.
         BYTE adminSid[SECURITY_MAX_SID_SIZE] {};
@@ -20136,9 +20366,10 @@ private slots:
         QVERIFY(::CreateWellKnownSid(WinBuiltinAdministratorsSid, nullptr, adminSid, &adminSize));
         QVERIFY(svcloc::writableByNonAdmin(adminSid, nullptr, Role::Object));
 
-        // On a real machine: a genuine Windows file is protected (this is the
-        // end-to-end check that the folder and ancestor walk is not
-        // over-strict); a file in the user's temp is not.
+        // On a real machine: a genuine Windows file is protected; a file in
+        // the user's temp is not. Only the file and its folder are judged
+        // (GitHub #424, #426, #504: what is above them is the machine
+        // owner's to set).
         QVERIFY(svcloc::pathProtected(LR"(C:\Windows\System32\cmd.exe)"));
         QVERIFY(svcloc::folderProtected(LR"(C:\Windows\System32)"));
         QTemporaryDir temp;
@@ -20162,190 +20393,32 @@ private slots:
         QVERIFY(!svcloc::parentIs(dir + L"\\sub\\WinShunService.exe", dir));
         QVERIFY(!svcloc::inProtectedServiceDir(dir + L"\\sub\\WinShunService.exe"));
         QVERIFY(!svcloc::inProtectedServiceDir(QDir::toNativeSeparators(file).toStdWString()));
-
-        // Fallback check & ancestor pre-check (GitHub #424): a non-existent
-        // subfolder under a protected ancestor (such as ProgramData or
-        // System32) passes ancestorsProtected without creating anything, while
-        // a subfolder under user temp fails without creating a stray directory.
-        QVERIFY(svcloc::ancestorsProtected(LR"(C:\ProgramData\WinShun Service)"));
-        QVERIFY(svcloc::ancestorsProtected(LR"(C:\Windows\System32\WinShunProbeNonExistent)"));
-        const std::wstring unsafeChild = QDir::toNativeSeparators(temp.filePath(u"WinShun Service"_s)).toStdWString();
-        std::wstring why;
-        QVERIFY(!svcloc::ancestorsProtected(unsafeChild, &why));
-        QVERIFY(!why.empty());
-        std::wstring err;
-        QVERIFY(!svcloc::ensureProtectedDir(unsafeChild, &err));
-        QVERIFY(!QFileInfo::exists(QString::fromStdWString(unsafeChild))); // never leaves an empty folder behind
-        QVERIFY(err.find(L"can be changed by a non-administrator") != std::wstring::npos);
-        QVERIFY(err.find(L"owner ") != std::wstring::npos || err.find(L"ACE ") != std::wstring::npos);
-
-        // anyProtectedDirUsable & ensureAnyProtectedDir fall back past an unsafe candidate.
-        svcloc::Weakness firstBad;
-        QVERIFY(!svcloc::anyProtectedDirUsable({unsafeChild}, &firstBad));
-        QVERIFY(firstBad);
-        QVERIFY(!firstBad.path.empty());
-        QVERIFY(firstBad.kind == svcloc::Weakness::Kind::Owner || firstBad.kind == svcloc::Weakness::Kind::Rights);
-        QVERIFY(firstBad.sid.starts_with(L"S-1-"));
-        QVERIFY(svcloc::anyProtectedDirUsable({unsafeChild, LR"(C:\Windows\System32\WinShunProbeNonExistent)"}));
-        std::wstring chosen;
-        QVERIFY(svcloc::ensureAnyProtectedDir({unsafeChild, LR"(C:\Windows\System32)"}, chosen, &err));
-        QCOMPARE(chosen, std::wstring(LR"(C:\Windows\System32)"));
     }
 
-    // What is wrong with a folder and the commands that put it right (GitHub
-    // #426: C:\ owned by the user, Program Files open to Authenticated Users,
-    // and a message that only said "restore the default permissions").
-    void serviceFolderWeaknessAndRepair()
+    // The service's own folder is taken over, not judged (GitHub #424, #426,
+    // #504: a folder someone else had made, or one under a Program Files
+    // opened up by hand, stopped the install): Administrators as its owner and
+    // a DACL of its own. That takes an administrator; an ordinary user's try
+    // fails and leaves nothing behind. Only test folders are used: the call
+    // replaces a folder's security.
+    void serviceFolderTakenOver()
     {
-        using svcloc::Role;
-        using Kind = svcloc::Weakness::Kind;
-        const auto weaknessOfSddl = [](const wchar_t* sddl, Role role) {
-            PSECURITY_DESCRIPTOR descriptor = nullptr;
-            if (!::ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, SDDL_REVISION_1, &descriptor, nullptr))
-                return svcloc::Weakness {Kind::Unreadable};
-            BOOL present = FALSE;
-            BOOL defaulted = FALSE;
-            PSID owner = nullptr;
-            PACL dacl = nullptr;
-            ::GetSecurityDescriptorOwner(descriptor, &owner, &defaulted);
-            ::GetSecurityDescriptorDacl(descriptor, &present, &dacl, &defaulted);
-            svcloc::Weakness weak = svcloc::weakness(owner, present ? dacl : nullptr, role);
-            ::LocalFree(descriptor);
-            return weak;
-        };
-        // The reporter's C:\ and Program Files, as their service.log had them.
-        svcloc::Weakness weak = weaknessOfSddl(L"O:S-1-5-21-1771902938-1124112840-1087772244-1004D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)", Role::Ancestor);
-        QCOMPARE(weak.kind, Kind::Owner);
-        QCOMPARE(weak.sid, std::wstring(L"S-1-5-21-1771902938-1124112840-1087772244-1004"));
-        weak.path = LR"(C:\)";
-        // A root bare: in quotes its backslash would swallow the closing one.
-        QVERIFY(svcloc::repairCommands(weak) == (std::vector<std::wstring> {LR"(takeown /f C:\ /a)"}));
-        weak = weaknessOfSddl(L"O:BAD:(A;;FA;;;BA)(A;OICIIO;GA;;;BA)(A;;FA;;;SY)(A;;0x1301bf;;;AU)(A;OICIIO;0x1301bf;;;AU)(A;;0x1200a9;;;BU)", Role::Ancestor);
-        QCOMPARE(weak.kind, Kind::Rights);
-        QCOMPARE(weak.sid, std::wstring(L"S-1-5-11"));
-        QCOMPARE(weak.mask, DWORD {0x1301bf});
-        weak.path = LR"(C:\Program Files)";
-        // All its own entries away (icacls /grant:r would replace only the
-        // one with the same inheritance, GitHub #504), then back: the one at
-        // fault as read and run, the one for what is made in it as it was.
-        QVERIFY(svcloc::repairCommands(weak)
-            == (std::vector<std::wstring> {LR"(icacls "C:\Program Files" /remove:g *S-1-5-11)",
-                LR"(icacls "C:\Program Files" /grant *S-1-5-11:(RX) *S-1-5-11:(OI)(CI)(IO)(M))"}));
-        // Everything at once, each account once with all its entries.
-        {
-            PSECURITY_DESCRIPTOR descriptor = nullptr;
-            QVERIFY(::ConvertStringSecurityDescriptorToSecurityDescriptorW(
-                L"O:S-1-5-21-1-2-3-1001D:(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;ID;0x1301bf;;;BU)(A;;0x1200a9;;;AU)"
-                L"(A;OICI;0x1301bf;;;AU)(A;;0x4;;;WD)",
-                SDDL_REVISION_1, &descriptor, nullptr));
-            BOOL present = FALSE;
-            BOOL defaulted = FALSE;
-            PSID owner = nullptr;
-            PACL dacl = nullptr;
-            ::GetSecurityDescriptorOwner(descriptor, &owner, &defaulted);
-            ::GetSecurityDescriptorDacl(descriptor, &present, &dacl, &defaulted);
-            std::vector<svcloc::Weakness> all = svcloc::weaknesses(owner, dacl, Role::Ancestor);
-            ::LocalFree(descriptor);
-            QCOMPARE(all.size(), std::size_t {3}); // the owner, Users, Authenticated Users; not Everyone (may only add)
-            QCOMPARE(all[0].kind, Kind::Owner);
-            QCOMPARE(all[1].sid, std::wstring(L"S-1-5-32-545"));
-            QCOMPARE(all[2].sid, std::wstring(L"S-1-5-11"));
-            QCOMPARE(all[2].grants.size(), std::size_t {2});
-            for (svcloc::Weakness& each : all)
-                each.path = LR"(D:\Tools)";
-            // Users' entry comes from above: made the folder's own once, for
-            // both accounts (Authenticated Users' read-only one kept as it was).
-            QVERIFY(svcloc::repairCommands(all)
-                == (std::vector<std::wstring> {LR"(takeown /f D:\Tools /a)", LR"(icacls D:\Tools /inheritance:d)",
-                    LR"(icacls D:\Tools /remove:g *S-1-5-32-545)", LR"(icacls D:\Tools /grant *S-1-5-32-545:(RX))",
-                    LR"(icacls D:\Tools /remove:g *S-1-5-11)", LR"(icacls D:\Tools /grant *S-1-5-11:(RX) *S-1-5-11:(OI)(CI)(RX))"}));
-        }
-        // Protected, or nothing a command of ours should touch: none.
-        weak = weaknessOfSddl(L"O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)", Role::Object);
-        QVERIFY(!weak);
-        QVERIFY(svcloc::repairCommands(weak).empty());
-        weak = weaknessOfSddl(L"O:BA", Role::Ancestor); // no DACL at all
-        QCOMPARE(weak.kind, Kind::NoAcl);
-        QVERIFY(svcloc::repairCommands(weak).empty());
-        QCOMPARE(svcloc::weaknessOf(LR"(C:\WinShun no such folder 426)", Role::Ancestor).kind, Kind::Unreadable);
-        // Names for the message: Windows' own for a well-known account, the
-        // SID where there is none.
-        QVERIFY(!svcloc::accountName(L"S-1-5-11").starts_with(L"S-1-"));
-        QCOMPARE(svcloc::accountName(L"S-1-5-21-1-2-3-424242"), std::wstring(L"S-1-5-21-1-2-3-424242"));
-
-        // The rights commands run for real: a folder that inherits "everyone
-        // signed in may change it" from the one above, as the reporter's
-        // Program Files did from C:\. After them nobody but administrators may
-        // change it (this account, its owner here, is asked the same way).
-        QTemporaryDir temp;
-        QVERIFY(temp.isValid());
-        const QString above = QDir::toNativeSeparators(temp.filePath(u"above"_s));
-        const QString folder = above + u"\\Program Files"_s; // a space, as the real one
-        QVERIFY(QDir().mkpath(above));
-        const auto run = [](const QString& command) {
-            QProcess process;
-            process.setProgram(u"cmd.exe"_s);
-            process.setNativeArguments(u"/d /c "_s + command);
-            process.start();
-            return process.waitForFinished(30'000) && process.exitStatus() == QProcess::NormalExit && process.exitCode() == 0;
-        };
-        QVERIFY(run(u"icacls \"%1\" /grant *S-1-5-11:(OI)(CI)(M)"_s.arg(above)));
-        QVERIFY(QDir().mkpath(folder));
-        BYTE admins[SECURITY_MAX_SID_SIZE] {};
-        DWORD adminsSize = sizeof admins;
-        QVERIFY(::CreateWellKnownSid(WinBuiltinAdministratorsSid, nullptr, admins, &adminsSize));
-        // A folder's DACL as it is on the disk, under an administrator owner:
-        // all that is wrong with it.
-        const auto rightsWeaknesses = [&](const QString& path) {
-            PSECURITY_DESCRIPTOR descriptor = nullptr;
-            PACL dacl = nullptr;
-            std::vector<svcloc::Weakness> found {svcloc::Weakness {Kind::Unreadable}};
-            if (::GetNamedSecurityInfoW(path.toStdWString().c_str(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, nullptr, nullptr,
-                    &dacl, nullptr, &descriptor)
-                == ERROR_SUCCESS) {
-                found = svcloc::weaknesses(admins, dacl, Role::Ancestor);
-                ::LocalFree(descriptor);
-            }
-            for (svcloc::Weakness& each : found)
-                each.path = path.toStdWString();
-            return found;
-        };
-        const auto sids = [](const std::vector<svcloc::Weakness>& weak) {
-            QStringList list;
-            for (const svcloc::Weakness& each : weak)
-                list.append(QString::fromStdWString(each.sid));
-            return list;
-        };
-        // One round of commands puts all of it right (GitHub #504: each round
-        // used to show only the next thing wrong).
-        const std::vector<svcloc::Weakness> found = rightsWeaknesses(folder);
-        const QStringList seen = sids(found);
-        for (const std::wstring& command : svcloc::repairCommands(found))
-            QVERIFY2(run(QString::fromStdWString(command)), qPrintable(QString::fromStdWString(command)));
-        const QStringList left = sids(rightsWeaknesses(folder));
-        QVERIFY(run(u"icacls \"%1\" /reset"_s.arg(folder))); // ours to delete again
-        QVERIFY2(left.isEmpty(), qPrintable(left.join(u' ')));
-        QVERIFY(seen.contains(u"S-1-5-11"_s));
-
-        // GitHub #504: an entry with no inheritance on the folder itself
-        // ("may change C:\"), beside Windows' own entry for the folders made
-        // in it. The command said before (icacls /grant:r with (OI)(CI))
-        // replaced only the entry with the same inheritance and left it; the
-        // commands now take it away and keep that other entry as it was.
-        const QString rootLike = QDir::toNativeSeparators(temp.filePath(u"root like"_s));
-        QVERIFY(QDir().mkpath(rootLike));
-        QVERIFY(run(u"icacls \"%1\" /grant *S-1-5-11:(M) *S-1-5-11:(OI)(CI)(IO)(M)"_s.arg(rootLike)));
-        QVERIFY(run(u"icacls \"%1\" /grant:r *S-1-5-11:(OI)(CI)(RX)"_s.arg(rootLike)));
-        const bool stayed = sids(rightsWeaknesses(rootLike)).contains(u"S-1-5-11"_s);
-        for (const std::wstring& command : svcloc::repairCommands(rightsWeaknesses(rootLike)))
-            QVERIFY2(run(QString::fromStdWString(command)), qPrintable(QString::fromStdWString(command)));
-        const QStringList rootLeft = sids(rightsWeaknesses(rootLike));
-        QString sddl;
-        {
+        const bool elevated = [] {
+            HANDLE token = nullptr;
+            if (!::OpenProcessToken(::GetCurrentProcess(), TOKEN_QUERY, &token))
+                return false;
+            TOKEN_ELEVATION elevation {};
+            DWORD size = 0;
+            const bool ok = ::GetTokenInformation(token, TokenElevation, &elevation, sizeof elevation, &size);
+            ::CloseHandle(token);
+            return ok && elevation.TokenIsElevated != 0;
+        }();
+        const auto daclOf = [](const QString& path) {
+            QString sddl;
             PSECURITY_DESCRIPTOR descriptor = nullptr;
             LPWSTR text = nullptr;
-            if (::GetNamedSecurityInfoW(rootLike.toStdWString().c_str(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, nullptr,
-                    nullptr, nullptr, nullptr, &descriptor)
+            if (::GetNamedSecurityInfoW(QDir::toNativeSeparators(path).toStdWString().c_str(), SE_FILE_OBJECT,
+                    DACL_SECURITY_INFORMATION, nullptr, nullptr, nullptr, nullptr, &descriptor)
                     == ERROR_SUCCESS
                 && ::ConvertSecurityDescriptorToStringSecurityDescriptorW(descriptor, SDDL_REVISION_1, DACL_SECURITY_INFORMATION,
                     &text, nullptr)) {
@@ -20353,11 +20426,44 @@ private slots:
                 ::LocalFree(text);
             }
             ::LocalFree(descriptor);
+            return sddl;
+        };
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        MadeLinks links;
+        const std::wstring made = QDir::toNativeSeparators(temp.filePath(u"made"_s)).toStdWString();
+        const std::wstring there = QDir::toNativeSeparators(temp.filePath(u"there"_s)).toStdWString();
+        QVERIFY(QDir().mkpath(QString::fromStdWString(there))); // an ordinary user's: changeable by them
+        std::wstring err;
+        if (elevated) {
+            QVERIFY(svcloc::ensureProtectedDir(made, &err));
+            QVERIFY(svcloc::folderProtected(made));
+            QVERIFY(svcloc::ensureProtectedDir(there, &err));
+            QVERIFY(svcloc::folderProtected(there));
+        } else {
+            QVERIFY(!svcloc::ensureProtectedDir(made, &err));
+            QVERIFY(!err.empty());
+            QVERIFY(!QFileInfo::exists(QString::fromStdWString(made))); // never leaves an empty folder behind
+            QVERIFY(!svcloc::ensureProtectedDir(there, &err));
+            QVERIFY(QFileInfo::exists(QString::fromStdWString(there))); // not its to remove
         }
-        QVERIFY(run(u"icacls \"%1\" /reset"_s.arg(rootLike))); // ours to delete again
-        QVERIFY2(stayed, "icacls /grant:r took the entry with no inheritance away after all");
-        QVERIFY2(rootLeft.isEmpty(), qPrintable(rootLeft.join(u' ')));
-        QVERIFY2(sddl.contains(u"(A;OICIIO;0x1301bf;;;AU)"_s), qPrintable(sddl));
+
+        // A link is refused, and what it leads to keeps its security.
+        const QString target = temp.filePath(u"target"_s);
+        QVERIFY(QDir().mkpath(target));
+        const QString link = links << temp.filePath(u"link"_s);
+        QVERIFY(makeJunction(link, target));
+        const QString before = daclOf(target);
+        QVERIFY(!before.isEmpty());
+        QVERIFY(!svcloc::ensureProtectedDir(QDir::toNativeSeparators(link).toStdWString(), &err));
+        QVERIFY(err.find(L"is a link") != std::wstring::npos);
+        QCOMPARE(daclOf(target), before);
+
+        // The first candidate that can be had.
+        std::wstring chosen;
+        const std::wstring second = QDir::toNativeSeparators(temp.filePath(u"second"_s)).toStdWString();
+        QCOMPARE(svcloc::ensureAnyProtectedDir({QDir::toNativeSeparators(link).toStdWString(), second}, chosen, &err), elevated);
+        QCOMPARE(chosen, elevated ? second : std::wstring());
     }
 };
 

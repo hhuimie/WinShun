@@ -756,6 +756,8 @@ IndexService::IndexService(QString folder, Options options, QObject* parent)
     // for 15 minutes (after an upgrade that rebuilds the content index).
     source.ready = [this] { return state() == State::Ready && !m_refreshing.load() && m_volumesKnown.load(); };
     m_contentIndexer = std::make_unique<ContentIndexer>(m_content, std::move(source), m_options.content);
+    m_contentIndexer->setUserPaused(m_options.contentPaused); // before its first pass: that waits for the file index
+    m_contentIndexer->setIdleOnly(m_options.contentWhenIdle);
     m_contentIndexer->setActivityCallback(
         [this] { QMetaObject::invokeMethod(this, [this] { emit activityChanged(); }, Qt::QueuedConnection); });
 
@@ -876,6 +878,18 @@ void IndexService::setOptions(Options options)
         m_options.content = options.content;
         m_contentIndexer->setOptions(std::move(options.content));
         m_shareContent->wake(); // turned on, other types or limits: shares' files to read
+    }
+    if (options.contentPaused != m_options.contentPaused) {
+        m_options.contentPaused = options.contentPaused;
+        m_contentIndexer->setUserPaused(options.contentPaused);
+        if (!options.contentPaused)
+            m_shareContent->wake(); // their threads looked, found it paused, and wait for news
+    }
+    if (options.contentWhenIdle != m_options.contentWhenIdle) {
+        m_options.contentWhenIdle = options.contentWhenIdle;
+        m_contentIndexer->setIdleOnly(options.contentWhenIdle);
+        if (!options.contentWhenIdle)
+            m_shareContent->wake(); // a share's round held for idle time goes on
     }
     if (!(options.shares == m_options.shares)) {
         m_options.shares = options.shares;
@@ -1654,8 +1668,14 @@ void IndexService::run(std::stop_token stop, Pass pass)
         std::lock_guard lock(m_journalMutex);
         owed = !m_verifyOwed.empty() || !m_removedExtra.empty();
     }
-    if ((!toSync.empty() || !folderWalks.empty() || owed || scope->supplemental()) && !syncWithDisk(stop, toSync, std::move(folderWalks)))
+    const bool reads = !toSync.empty() || !folderWalks.empty() || owed || scope->supplemental();
+    if (reads && !syncWithDisk(stop, toSync, std::move(folderWalks)))
         return; // stopped
+    // A first build with nothing to read (no disk checked, no chosen folder
+    // on one): built as it is, empty. Else it never says so, and the search
+    // box says 正在建立索引 for good.
+    if (!reads && state() == State::Building)
+        setState(State::Ready);
     for (const std::size_t i : toSync) {
         if (journals[i].journalId != 0)
             startFollowing(i); // replays the changes made while the MFT was read
@@ -3200,6 +3220,17 @@ std::shared_ptr<const std::vector<std::wstring>> IndexService::contentSharesOf(c
             out->push_back(s.path);
     }
     return out;
+}
+
+std::optional<std::size_t> IndexService::contentDisks() const
+{
+    if (!m_volumesKnown.load())
+        return std::nullopt;
+    std::lock_guard lock(m_journalMutex);
+    std::size_t disks = 0;
+    for (std::size_t i = 0; i < m_volumes.size() && i < m_journals.size(); ++i)
+        disks += m_journals[i].journalId != 0 ? 1 : 0;
+    return disks;
 }
 
 std::vector<ContentIndexer::Volume> IndexService::contentVolumes() const

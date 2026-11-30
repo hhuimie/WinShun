@@ -123,6 +123,7 @@ qt_add_executable(WinShun WIN32
     platform/Http.cpp platform/Http.h
     platform/HotPages.cpp platform/HotPages.h
     platform/IdleTrim.cpp platform/IdleTrim.h
+    platform/IniStore.cpp platform/IniStore.h # INI files written off the GUI thread: QSettings' lock waits up to 30 s
     platform/ThreadQos.h
     platform/UiStall.cpp platform/UiStall.h
     platform/CodeAddress.cpp platform/CodeAddress.h
@@ -247,6 +248,8 @@ set(qml_files
     qml/InfoDot.qml
     qml/ShortcutTip.qml
     qml/Shortcuts.qml
+    qml/SearchSyntax.qml
+    qml/SyntaxSheet.qml
     qml/NameTip.qml
     qml/DropMenu.qml
     qml/Footer.qml
@@ -333,7 +336,7 @@ set(qml_files
     qml/SettingsNotice.qml
 )
 set_source_files_properties(qml/Theme.qml qml/Gleaning.qml qml/WarmPalette.qml qml/AuthorClock.qml qml/SearchKeys.qml qml/Shortcuts.qml
-    PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
+    qml/SearchSyntax.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
 # Serve every QML file from the module root (":/qt/qml/WinShun/Main.qml").
 foreach(file IN LISTS qml_files)
     get_filename_component(name "${file}" NAME)
@@ -441,6 +444,7 @@ qt_add_qml_module(WinShun
         Diagnostics.cpp Diagnostics.h
         DisplayDiagnostics.cpp DisplayDiagnostics.h # how Win顺 draws, for display problems (GitHub #70)
         platform/DisplaySetup.cpp platform/DisplaySetup.h # monitors, graphics switches, display events (#325)
+        platform/SecuritySetup.cpp platform/SecuritySetup.h # antivirus products, Windows' blocks of our files
         TextCheck.cpp TextCheck.h
         SettingsSearch.cpp SettingsSearch.h
         SettingsNavigation.cpp SettingsNavigation.h

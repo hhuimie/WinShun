@@ -19,10 +19,6 @@
 
 class QTimer;
 
-namespace ws::svcloc {
-struct Weakness;
-}
-
 namespace ws {
 
 class CliSetup;
@@ -182,7 +178,6 @@ class SettingsEditor : public QObject {
     Q_PROPERTY(bool indexServiceInstallable READ indexServiceInstallable NOTIFY indexAccessStateChanged FINAL)
     Q_PROPERTY(bool indexServiceUnsafeLocation READ indexServiceUnsafeLocation NOTIFY indexAccessStateChanged FINAL)
     Q_PROPERTY(QString indexServiceMessage READ indexServiceMessage NOTIFY indexAccessStateChanged FINAL)
-    Q_PROPERTY(QString indexServiceRepair READ indexServiceRepair NOTIFY indexAccessStateChanged FINAL)
     Q_PROPERTY(bool indexServiceUpdatable READ indexServiceUpdatable NOTIFY indexAccessStateChanged FINAL)
     Q_PROPERTY(QString indexServiceVersion READ indexServiceVersion NOTIFY indexAccessStateChanged FINAL)
     // 索引哪些地方 (Settings::indexScope, GitHub #52): auto | drives | folders,
@@ -213,9 +208,16 @@ class SettingsEditor : public QObject {
     Q_PROPERTY(QList<double> contentMaxSizeMB READ contentMaxSizeMB NOTIFY changed FINAL)
     Q_PROPERTY(QStringList contentKindExtensions READ contentKindExtensions NOTIFY changed FINAL)
     Q_PROPERTY(bool contentIndex READ contentIndex WRITE setContentIndex NOTIFY changed FINAL)
+    Q_PROPERTY(bool contentIndexPaused READ contentIndexPaused WRITE setContentIndexPaused NOTIFY changed FINAL)
+    Q_PROPERTY(bool contentIndexWhenIdle READ contentIndexWhenIdle WRITE setContentIndexWhenIdle NOTIFY changed FINAL)
     Q_PROPERTY(bool contentInLowPriority READ contentInLowPriority WRITE setContentInLowPriority NOTIFY changed FINAL)
     Q_PROPERTY(bool contentDocuments READ contentDocuments WRITE setContentDocuments NOTIFY changed FINAL)
+    // The content index's line under its row (PluginReport): the words, the
+    // dot's tone (busy: being read, idle: paused or waiting, ok: there) and
+    // how far this pass is (0…1; below 0: no bar).
     Q_PROPERTY(QString contentIndexStatus READ contentIndexStatus NOTIFY contentIndexStatusChanged FINAL)
+    Q_PROPERTY(QString contentIndexTone READ contentIndexTone NOTIFY contentIndexStatusChanged FINAL)
+    Q_PROPERTY(double contentIndexProgress READ contentIndexProgress NOTIFY contentIndexStatusChanged FINAL)
     // The 运行状况 page's readings and charts (App's HealthMonitor).
     Q_PROPERTY(ws::HealthMonitor* monitor READ monitor NOTIFY monitorChanged FINAL)
     // 结果列表
@@ -341,6 +343,7 @@ class SettingsEditor : public QObject {
     Q_PROPERTY(bool clipboardPasteElevated READ clipboardPasteElevated WRITE setClipboardPasteElevated NOTIFY changed FINAL)
     Q_PROPERTY(QString clipboardSearchBoxSide READ clipboardSearchBoxSide WRITE setClipboardSearchBoxSide NOTIFY changed FINAL) // near | far
     Q_PROPERTY(bool clipboardSearchBox READ clipboardSearchBox WRITE setClipboardSearchBox NOTIFY changed FINAL)
+    Q_PROPERTY(bool clipboardSimple READ clipboardSimple WRITE setClipboardSimple NOTIFY changed FINAL)
     Q_PROPERTY(QStringList clipboardExcludedApps READ clipboardExcludedApps NOTIFY changed FINAL)
     Q_PROPERTY(int clipboardCount READ clipboardCount NOTIFY clipboardCountChanged FINAL)
     Q_PROPERTY(bool clipboardImporting READ clipboardImporting NOTIFY clipboardImportChanged FINAL)
@@ -414,6 +417,7 @@ class SettingsEditor : public QObject {
     Q_PROPERTY(QString corners READ corners WRITE setCorners NOTIFY changed FINAL) // round | square
     Q_PROPERTY(QString uiStyle READ uiStyle WRITE setUiStyle NOTIFY changed FINAL) // fluent | brand | tactile | liquid
     Q_PROPERTY(bool autoUpdate READ autoUpdate WRITE setAutoUpdate NOTIFY changed FINAL)
+    Q_PROPERTY(bool pluginAutoUpdate READ pluginAutoUpdate WRITE setPluginAutoUpdate NOTIFY changed FINAL)
     Q_PROPERTY(bool usageReport READ usageReport WRITE setUsageReport NOTIFY changed FINAL)
     Q_PROPERTY(QString backupFolder READ backupFolder NOTIFY changed FINAL) // empty: no backups (see Backup)
     Q_PROPERTY(bool restartRequired READ restartRequired NOTIFY changed FINAL)
@@ -678,7 +682,6 @@ public:
         bool serviceUnsafeLocation = false; // installed from a user-writable folder (an old portable copy): offer to repair
         bool serviceBusy = false; // --install / --uninstall running
         QString serviceMessage; // how the last install or uninstall went
-        QString serviceRepair; // ... and, where a folder's permissions stopped it, the commands that put them right (a line each)
         bool serviceUpdate = false; // this copy's own service is older than it: one click updates it (ServiceUpdate.h)
         QString serviceVersion; // the running service's, from its last handshake; empty when unknown
         bool foldersInEffect = false; // only the chosen folders are indexed (App::foldersInEffect)
@@ -700,12 +703,6 @@ public:
     bool indexServiceInstallable() const { return m_indexAccessState.serviceInstallable; }
     bool indexServiceUnsafeLocation() const { return m_indexAccessState.serviceUnsafeLocation; }
     QString indexServiceMessage() const { return m_indexAccessState.serviceMessage; }
-    QString indexServiceRepair() const { return m_indexAccessState.serviceRepair; }
-    // Why the service cannot go into a protected folder, said for the user:
-    // which folder, what is wrong with it and who is behind it (GitHub #426);
-    // every one of them at once, put right with one set of commands (#504).
-    static QString serviceBlockedMessage(const svcloc::Weakness& weak);
-    static QString serviceBlockedMessage(const std::vector<svcloc::Weakness>& weak);
     bool indexServiceUpdatable() const { return m_indexAccessState.serviceUpdate; }
     QString indexServiceVersion() const { return m_indexAccessState.serviceVersion; }
     // The app restarts Win顺 as administrator (UAC asks once), installs or
@@ -760,6 +757,10 @@ public:
     QStringList contentKindExtensions() const;
     bool contentIndex() const { return m_settings.contentIndex; }
     void setContentIndex(bool on);
+    bool contentIndexPaused() const { return m_settings.contentIndexPaused; }
+    void setContentIndexPaused(bool paused);
+    bool contentIndexWhenIdle() const { return m_settings.contentIndexWhenIdle; }
+    void setContentIndexWhenIdle(bool on);
     bool contentInLowPriority() const { return m_settings.contentInLowPriority; }
     void setContentInLowPriority(bool on);
     bool contentDocuments() const { return m_settings.contentDocuments; }
@@ -771,7 +772,10 @@ public:
     // left behind while it is on show; closed a while, all but the first.
     Q_INVOKABLE void pagesPutAway(bool open) { emit pagesWentAway(open); }
     QString contentIndexStatus() const { return m_contentIndexStatus; }
-    void setContentIndexStatus(const QString& status); // "已收录 … 个文件"; set by the app
+    QString contentIndexTone() const { return m_contentIndexTone; }
+    double contentIndexProgress() const { return m_contentIndexProgress; }
+    // "已收录 … 个文件"; set by the app (App::refreshContentIndexStatus).
+    void setContentIndexStatus(const QString& status, const QString& tone = QStringLiteral("ok"), double progress = -1);
     QString renderer() const { return m_settings.renderer; }
     void setRenderer(const QString& renderer);
     QString proxyMode() const { return m_settings.proxyMode; }
@@ -811,9 +815,11 @@ public:
     QString uiStyle() const { return m_settings.uiStyle; }
     void setUiStyle(const QString& style);
     bool autoUpdate() const { return m_settings.autoUpdate; }
+    bool pluginAutoUpdate() const { return m_settings.pluginAutoUpdate; }
     bool usageReport() const { return m_settings.usageReport; }
     QString backupFolder() const { return QDir::toNativeSeparators(m_settings.backupFolder); }
     void setAutoUpdate(bool on);
+    void setPluginAutoUpdate(bool on);
     void setUsageReport(bool on);
     bool restartRequired() const { return Settings::resolveRenderer(m_settings.renderer) != m_runningRenderer; }
     bool isDefault() const;
@@ -905,6 +911,8 @@ public:
     QString clipboardSearchBoxSide() const { return m_settings.clipboardSearchBoxSide; }
     void setClipboardSearchBoxSide(const QString& side);
     bool clipboardSearchBox() const { return m_settings.clipboardSearchBox; }
+    bool clipboardSimple() const { return m_settings.clipboardSimple; }
+    void setClipboardSimple(bool on);
     void setClipboardSearchBox(bool on);
     QStringList clipboardExcludedApps() const { return m_settings.clipboardExcludedApps; }
     int clipboardCount() const { return m_clipboardCount; }
@@ -1457,6 +1465,8 @@ private:
     bool m_launcherWidthSet = false;
     int m_siteIconsArrived = 0;
     QString m_contentIndexStatus;
+    QString m_contentIndexTone = QStringLiteral("ok");
+    double m_contentIndexProgress = -1;
     HealthMonitor* m_monitor = nullptr; // App's
     IndexFolderState m_indexFolderState;
     IndexAccessState m_indexAccessState;

@@ -1,8 +1,6 @@
 #include "Host.h"
 
-#include "Elevation.h"
 
-#include "OpenPolicy.h"
 #include "Programs.h"
 #include "Session.h"
 #include "ToastPolicy.h"
@@ -297,6 +295,7 @@ struct Host::Plugin {
     int backoffStep = 0;
     QTimer backoff;
     bool disabledByCrashes = false;
+    bool startFailed = false; // the last failure was a start Windows refused (State::startFailed)
     QTimer idle;
     qint64 lastUsed = 0;
     // Developer mode's trace: when each request of ours went out, by its
@@ -330,6 +329,18 @@ struct Host::Plugin {
     std::optional<Host::Report> report; // winshun/status: how its work stands, while the process runs
 };
 
+static bool processElevated()
+{
+    HANDLE token = nullptr;
+    if (!::OpenProcessToken(::GetCurrentProcess(), TOKEN_QUERY, &token))
+        return false;
+    TOKEN_ELEVATION elevation {};
+    DWORD size = 0;
+    const bool elevated = ::GetTokenInformation(token, TokenElevation, &elevation, sizeof elevation, &size) && elevation.TokenIsElevated;
+    ::CloseHandle(token);
+    return elevated;
+}
+
 Host::Host(Options options, QObject* parent)
     : QObject(parent)
     , m_options(std::move(options))
@@ -339,11 +350,7 @@ Host::Host(Options options, QObject* parent)
     qRegisterMetaType<Effects>();
     if (m_options.dataRoot.isEmpty())
         m_options.dataRoot = m_options.userPluginDir;
-    m_hostElevated = m_options.elevatedHost.value_or(elevation::processElevated());
-    m_store = m_options.elevationRoot.isEmpty() ? elevation::defaultStore()
-                                                : elevation::Store {m_options.elevationRoot, m_options.elevationProtected};
-    if (m_hostElevated)
-        QTimer::singleShot(0, this, &Host::sweepElevation); // copies of plugins uninstalled while Win顺 was not elevated
+    m_hostElevated = m_options.elevatedHost.value_or(processElevated());
     m_preload.setSingleShot(true);
     connect(&m_preload, &QTimer::timeout, this, &Host::preload);
     m_runnerBackoff.setSingleShot(true);
@@ -357,7 +364,6 @@ Host::Host(Options options, QObject* parent)
     });
     connect(&m_catalog, &Catalog::changed, this, [this] {
         m_cache.clear(); // manifests, commands, permissions or enabled state changed
-        m_elevation.clear();
         // A plugin that changed or went: its process is stale.
         for (auto& [id, p] : m_plugins) {
             const Entry* e = m_catalog.find(id);
@@ -943,9 +949,10 @@ void Host::connectRunner(Runner* runner)
         if (ours(instance))
             onStarted(instance, pid);
     });
-    connect(runner, &Runner::failed, this, [this, ours](std::uint64_t instance, const QString& stage, quint32 error) {
-        if (ours(instance))
-            onFailed(instance, stage, error);
+    connect(runner, &Runner::failed, this,
+        [this, ours](std::uint64_t instance, const QString& stage, quint32 error, const QString& cause, const QString& program) {
+            if (ours(instance))
+                onFailed(instance, stage, error, cause, program);
     });
     connect(runner, &Runner::line, this, [this, ours](std::uint64_t instance, const QByteArray& line) {
         if (ours(instance))
@@ -968,8 +975,8 @@ void Host::connectRunner(Runner* runner)
     connect(runner, &Runner::logged, this, [this](const QString& text) { log(u"runner: "_s + text); });
 }
 
-// The second runner (Elevation.h): Win顺's own token, for the plugins that
-// follow it as administrator. Made at the first such start; its requests
+// The second runner: Win顺's own token, for the plugins that follow it as
+// administrator (`elevated`). Made at the first such start; its requests
 // wait in it until it has said hello. Not started: the caller runs the
 // plugin on the first runner, with the user's normal rights.
 bool Host::ensureElevatedRunner()
@@ -1012,12 +1019,8 @@ void Host::sendInstance(std::uint64_t instance, const QByteArray& line)
 std::uint64_t Host::launchSpec(const Runner::Spec& spec)
 {
     // specFor made sure of the elevated runner (else the spec is not elevated).
-    if (spec.elevated && m_elevatedRunner) {
-        const std::uint64_t instance = m_elevatedRunner->launch(spec);
-        if (spec.hold)
-            m_holds[instance] = std::static_pointer_cast<elevation::Hold>(spec.hold);
-        return instance;
-    }
+    if (spec.elevated && m_elevatedRunner)
+        return m_elevatedRunner->launch(spec);
     return m_runner->launch(spec);
 }
 
@@ -1057,100 +1060,12 @@ void Host::runnerGone(bool elevated)
         failCommandCalls({}, u"插件进程退出了"_s);
 }
 
-// ---- elevated plugins (Elevation.h) -------------------------------------------
-
-Host::ElevationSeen Host::lookElevation(const Entry& e, bool hold)
-{
-    ElevationSeen seen;
-    const bool declares = e.manifest && e.manifest->permissions.has(Permission::Elevated);
-    elevation::Result result;
-    if (declares && m_hostElevated)
-        result = elevation::check(m_store, e.id, e.dir, hold);
-    // What runs elevated is read from the copy alone, its manifest too (the
-    // runtime's program, args, env): and it must be the very manifest the
-    // catalog has (the permissions the user allowed, the commands shown).
-    if (result.check == elevation::Check::Match) {
-        QString why;
-        seen.manifest = Manifest::load(result.dir + u"\\plugin.json"_s, &why);
-        if (!seen.manifest || *seen.manifest != *e.manifest) {
-            result.check = elevation::Check::Changed;
-            result.detail = seen.manifest ? u"插件的清单和确认时的不一样"_s : why;
-            result.hold.reset();
-            seen.manifest.reset();
-        }
-    }
-    seen.state.verdict = elevation::decide(declares, m_hostElevated, result.check);
-    seen.state.version = result.version;
-    seen.state.detail = result.detail;
-    if (seen.state.verdict == elevation::Verdict::Elevated)
-        seen.dir = result.dir;
-    seen.fresh.setRemainingTime(3000);
-    m_elevation.insert(e.id, seen); // without the hold: that is the start's
-    seen.hold = std::move(result.hold);
-    return seen;
-}
-
-Host::ElevationState Host::elevationState(const QString& id)
-{
-    const auto it = m_elevation.constFind(id);
-    if (it != m_elevation.cend() && !it->fresh.hasExpired())
-        return it->state;
-    const Entry* e = entry(id);
-    return e ? lookElevation(*e).state : ElevationState {};
-}
+// ---- elevated plugins ---------------------------------------------------------
 
 bool Host::runsElevated(const QString& id) const
 {
     const Entry* e = m_catalog.find(id);
     return m_hostElevated && e && e->manifest && e->manifest->permissions.has(Permission::Elevated);
-}
-
-bool Host::confirmElevation(const QString& id, QString* error)
-{
-    const Entry* e = entry(id);
-    if (!e || !e->manifest || !e->manifest->permissions.has(Permission::Elevated)) {
-        if (error)
-            *error = u"这个插件不要管理员权限"_s;
-        return false;
-    }
-    if (!m_hostElevated) {
-        if (error)
-            *error = u"Win顺 不是以管理员身份运行"_s;
-        return false;
-    }
-    QString why;
-    if (!elevation::confirmFolder(m_store, id, e->dir, &why)) {
-        log(u"%1: 确认管理员副本失败：%2"_s.arg(id, why));
-        if (error)
-            *error = why;
-        return false;
-    }
-    elevationConfirmed(id);
-    return true;
-}
-
-void Host::elevationConfirmed(const QString& id)
-{
-    log(u"%1: 已确认，以后从受保护的副本以管理员身份运行"_s.arg(id));
-    m_elevation.remove(id);
-    // A process running with normal rights starts again, elevated now.
-    const auto it = m_plugins.find(id);
-    if (it != m_plugins.end() && (it->second->phase == Plugin::Phase::Starting || it->second->phase == Plugin::Phase::Ready))
-        reload(id);
-    emit stateChanged(id);
-}
-
-void Host::sweepElevation()
-{
-    if (!m_hostElevated)
-        return;
-    // Installed: the folder still holds a manifest of that id.
-    const int removed = elevation::sweep(m_store, [](const QString& id, const QString& dir) {
-        const std::optional<Manifest> manifest = Manifest::load(dir + u"/plugin.json"_s, nullptr);
-        return manifest && manifest->id == id;
-    });
-    if (removed > 0)
-        log(u"删掉了 %1 个已卸载插件的管理员副本"_s.arg(removed));
 }
 
 // ---- queries ------------------------------------------------------------------
@@ -1322,12 +1237,22 @@ void Host::statusAction(const QString& pluginId, const QString& actionId)
             if (effect.kind == Effect::Kind::Notify && !effect.text.isEmpty())
                 emit notice(pluginId, effect.text);
             if (effect.kind == Effect::Kind::Open && effect.open.kind == Open::Kind::Url) {
+                // Another plugin's card (statusCards): its own is the one on show.
+                static constexpr QStringView kCard = u"winshun:settings/plugin/";
+                if (effect.open.target.startsWith(kCard, Qt::CaseInsensitive)) {
+                    const QString card = effect.open.target.mid(kCard.size());
+                    if (validPluginId(card) && card != pluginId)
+                        emit statusCard(pluginId, card);
+                    continue;
+                }
                 const QUrl url(effect.open.target, QUrl::StrictMode);
                 if (url.isValid() && (url.scheme() == u"https" || url.scheme() == u"http") && !url.host().isEmpty())
                     emit statusLink(pluginId, url.toString());
             }
             if (effect.kind == Effect::Kind::SetQuery && !effect.text.trimmed().isEmpty())
                 emit statusQuery(pluginId, effect.text);
+            if (effect.kind == Effect::Kind::Copy && !effect.text.isEmpty())
+                emit statusCopy(pluginId, effect.text);
         }
     });
 }
@@ -1397,29 +1322,19 @@ static QString inProcessKind(const Entry& e, bool elevated)
 Runner::Spec Host::specFor(Plugin& p, const Entry& e, RunKind kind, const Pending* q, QString* error)
 {
     Runner::Spec spec;
-    // `elevated` (Elevation.h), with Win顺 elevated: from the copy the user
-    // confirmed, looked at afresh now and held until it has started, with
-    // the copy's own manifest, on the elevated runner; else from its own
-    // folder with the user's normal rights.
-    QString dir = e.dir;
-    const Manifest* manifest = &*e.manifest;
-    ElevationSeen elevation = lookElevation(e, true);
-    if (elevation.state.verdict == elevation::Verdict::Elevated && !ensureElevatedRunner()) {
-        log(u"%1: 管理员 runner 起不来，以普通权限运行"_s.arg(e.id));
-        elevation.state.verdict = elevation::Verdict::Unavailable;
+    // `elevated`, with Win顺 elevated: on the elevated runner; else with the
+    // user's normal rights. From its own folder either way.
+    const QString dir = e.dir;
+    if (runsElevated(e.id)) {
+        spec.elevated = ensureElevatedRunner();
+        if (!spec.elevated)
+            log(u"%1: 管理员 runner 起不来，以普通权限运行"_s.arg(e.id));
     }
-    if (elevation.state.verdict == elevation::Verdict::Elevated) {
-        dir = elevation.dir;
-        manifest = &*elevation.manifest;
-        spec.elevated = true;
-        spec.hold = elevation.hold;
-    } else if (elevation.state.verdict != elevation::Verdict::NotAsked && elevation.state.verdict != elevation::Verdict::HostNotElevated)
-        log(u"%1: 以普通权限运行（%2）%3"_s.arg(e.id, elevation::verdictName(elevation.state.verdict), elevation.state.detail));
-    const Runtime& runtime = *manifest->runtime;
+    const Runtime& runtime = *e.manifest->runtime;
     const QString appDir = QDir::toNativeSeparators(m_options.appDir.isEmpty() ? QFileInfo(m_options.runnerExe).absolutePath() : m_options.appDir);
     if (!runtime.hostQtVersion.isEmpty()) {
         // Elevated too (GitHub #255): Win顺's own folder, which the elevated
-        // runner itself runs from (it takes no other for Qt).
+        // runner itself runs from.
         const QString problem = programs::hostQtProblem(runtime, appDir);
         if (!problem.isEmpty()) {
             if (error)
@@ -1431,18 +1346,6 @@ Runner::Spec Host::specFor(Plugin& p, const Entry& e, RunKind kind, const Pendin
     const std::optional<programs::Launch> launch = programs::launchFor(runtime, dir, error);
     if (!launch)
         return spec;
-    if (spec.elevated) {
-        // Nothing of it outside the copy (launchFor resolves within `dir`; checked anyway).
-        const auto inside = [&](const QString& path) {
-            const QString full = QDir::toNativeSeparators(QDir::cleanPath(QFileInfo(path).absoluteFilePath()));
-            return full.compare(dir, Qt::CaseInsensitive) == 0 || full.startsWith(dir + u'\\', Qt::CaseInsensitive);
-        };
-        if (!inside(launch->exe) || (!launch->cwd.isEmpty() && !inside(launch->cwd))) {
-            if (error)
-                *error = u"管理员副本的程序不在副本里"_s;
-            return Runner::Spec {};
-        }
-    }
     spec.exe = launch->exe;
     spec.args = launch->args;
     spec.cwd = launch->cwd;
@@ -1451,24 +1354,15 @@ Runner::Spec Host::specFor(Plugin& p, const Entry& e, RunKind kind, const Pendin
     spec.env.push_back({u"WS_PLUGIN_DIR"_s, dir});
     const QString dataDir = dataDirFor(e);
     spec.env.push_back({u"WS_DATA_DIR"_s, dataDir});
-    if (spec.elevated) {
-        // Its own TEMP in the store (the runner leaves out the user's).
-        if (const QString temp = elevation::tempDir(m_store, e.id, e.dir); !temp.isEmpty()) {
+    // Low integrity cannot write the user's TEMP (nor C:\Windows\TEMP when
+    // Win顺 is elevated): a folder inside the low labelled data folder.
+    if (runtime.sandbox == SandboxLevel::Strict) {
+        if (const QString temp = QDir::toNativeSeparators(QDir(dataDir).filePath(u"tmp"_s)); QDir().mkpath(temp)) {
             spec.env.push_back({u"TEMP"_s, temp});
             spec.env.push_back({u"TMP"_s, temp});
         }
-    } else {
-        // Low integrity cannot write the user's TEMP (nor C:\Windows\TEMP
-        // when Win顺 is elevated): a folder inside the low labelled data folder.
-        if (runtime.sandbox == SandboxLevel::Strict) {
-            if (const QString temp = QDir::toNativeSeparators(QDir(dataDir).filePath(u"tmp"_s)); QDir().mkpath(temp)) {
-                spec.env.push_back({u"TEMP"_s, temp});
-                spec.env.push_back({u"TMP"_s, temp});
-            }
-        }
-        // shared components the user may change: not for a process running as administrator
-        spec.env.push_back({u"WS_COMPONENTS_DIR"_s, QDir::toNativeSeparators(QDir(m_options.dataRoot).absoluteFilePath(u"../components"_s))});
     }
+    spec.env.push_back({u"WS_COMPONENTS_DIR"_s, QDir::toNativeSeparators(QDir(m_options.dataRoot).absoluteFilePath(u"../components"_s))});
     spec.env.push_back({u"WS_APP_DIR"_s, appDir});
     spec.env.push_back({u"WS_LOCALE"_s, m_options.locale});
     spec.env.push_back({u"WS_THEME"_s, m_options.theme});
@@ -1490,7 +1384,7 @@ Runner::Spec Host::specFor(Plugin& p, const Entry& e, RunKind kind, const Pendin
                 spec.env.push_back({u"WS_FILES"_s, QString::fromUtf8(QJsonDocument(QJsonArray::fromStringList(q->files)).toJson(QJsonDocument::Compact))});
         }
     }
-    const Permissions& permissions = manifest->permissions;
+    const Permissions& permissions = e.manifest->permissions;
     spec.memoryMB = runtime.memoryMB;
     spec.processes = permissions.has(Permission::Processes);
     spec.clipboardRead = permissions.has(Permission::ClipboardRead);
@@ -1574,7 +1468,6 @@ void Host::startResident(Plugin& p)
 
 void Host::onStarted(std::uint64_t instance, quint32 pid)
 {
-    m_holds.erase(instance); // its process holds its files now
     const auto owner = m_owners.find(instance);
     if (owner == m_owners.end())
         return;
@@ -1592,6 +1485,7 @@ void Host::onStarted(std::uint64_t instance, quint32 pid)
     if (p.instance != instance || p.phase != Plugin::Phase::Starting)
         return;
     p.pid = pid;
+    p.startFailed = false;
     emit processStarted(p.id, pid);
     traceEvent(p.id, u"进程 %1 启动"_s.arg(pid));
     const Entry* e = entry(p.id);
@@ -1648,7 +1542,7 @@ void Host::onStarted(std::uint64_t instance, quint32 pid)
     });
     const QJsonObject params {{u"protocolVersion"_s, QString::fromLatin1(kProtocolVersion)}, {u"winshun"_s, m_options.version},
         {u"capabilities"_s, QJsonObject {{u"hostHotkeys"_s, hostHotkeys}, {u"details"_s, true}, {u"settingsLinks"_s, true},
-                                          {u"statusLinks"_s, true}}},
+                                          {u"statusLinks"_s, true}, {u"statusCards"_s, true}, {u"statusCopy"_s, true}}},
         {u"pluginDir"_s, e->dir}, {u"dataDir"_s, dataDirFor(*e)}, {u"locale"_s, m_options.locale}, {u"theme"_s, m_options.theme},
         {u"appearance"_s, m_options.appearance}, {u"settings"_s, pluginSettings(p.id)}};
     p.initAppearance = m_options.appearance;
@@ -1862,15 +1756,29 @@ void Host::crashed(Plugin& p, const QString& why)
     emit stateChanged(p.id);
 }
 
-void Host::onFailed(std::uint64_t instance, const QString& stage, quint32 error)
+QString Host::refusedStartText(const QString& cause, const QString& program)
 {
-    m_holds.erase(instance);
+    // Who refused, in words (the runner looked: explainDenial). "Crashed"
+    // said of these before, and the raw "CreateProcessW（错误 5）" left the
+    // user nothing to do (2026-11-30).
+    if (cause == u"permissions")
+        return u"这个账户没有运行 %1 的权限（错误 5），插件文件夹的权限可能被改过"_s.arg(program);
+    if (cause == u"imageRule")
+        return u"%1 在网络位置上或带低完整性标记，严格沙箱的插件不能从这样的文件启动（错误 5）"_s.arg(program);
+    if (cause == u"blocked")
+        return u"Windows 拒绝运行 %1（错误 5），多半是安全软件拦下了：在安全软件里放行它，再把插件关掉重新打开"_s.arg(program);
+    return {};
+}
+
+void Host::onFailed(std::uint64_t instance, const QString& stage, quint32 error, const QString& cause, const QString& program)
+{
     const auto owner = m_owners.find(instance);
     if (owner == m_owners.end())
         return;
     Plugin& p = plugin(owner->second);
     m_owners.erase(owner);
-    const QString why = u"启动失败：%1（错误 %2%3）"_s.arg(stage).arg(error).arg(systemErrorText(error));
+    const QString refused = refusedStartText(cause, program);
+    const QString why = refused.isEmpty() ? u"启动失败：%1（错误 %2%3）"_s.arg(stage).arg(error).arg(systemErrorText(error)) : refused;
     log(u"%1: %2"_s.arg(p.id, why));
     if (const auto run = p.runs.find(instance); run != p.runs.end()) {
         if (!run->second->discarded) {
@@ -1889,6 +1797,7 @@ void Host::onFailed(std::uint64_t instance, const QString& stage, quint32 error)
     p.instance = 0;
     p.session.reset();
     p.phase = Plugin::Phase::Stopped;
+    p.startFailed = true;
     failSettings(p, why);
     crashed(p, why);
 }
@@ -1933,7 +1842,6 @@ void Host::onLine(std::uint64_t instance, const QByteArray& line)
 
 void Host::onInstanceExited(std::uint64_t instance, quint32 code, const QStringList& stderrTail, bool overlong)
 {
-    m_holds.erase(instance);
     const auto owner = m_owners.find(instance);
     if (owner == m_owners.end())
         return;
@@ -2040,21 +1948,6 @@ void Host::onToolCall(const QString& id, const QJsonValue& requestId, const QStr
         p.session->respondError(requestId, kPermissionDenied,
             u"The plugin's manifest does not ask for the '%1' permission, which '%2' needs"_s.arg(permissionName(*needed), tool));
         return;
-    }
-    // open_item opens any path the plugin names, with the user's rights, outside
-    // the sandbox -- the same reach as a declarative `open`. Without `processes`
-    // a plugin may use it for folders and ordinary files, never to start a
-    // program (the same rule as OpenPolicy; show_in_folder only selects, so it
-    // is left alone).
-    if (tool == u"open_item" && e && !e->manifest->permissions.has(Permission::Processes)) {
-        Open open;
-        open.kind = Open::Kind::Path;
-        open.target = arguments.value(u"path"_s).toString();
-        if (!ruleOpen(open, false, systemProbe()).allowed()) {
-            p.session->respondError(requestId, kPermissionDenied,
-                u"The plugin lacks the 'processes' permission, so Win顺 will not open a program for it: "_s + open.target);
-            return;
-        }
     }
     const std::uint64_t callId = m_nextToolCall++;
     p.toolCalls[callId] = 0;
@@ -2400,13 +2293,6 @@ std::uint64_t Host::callCommand(const QString& pluginId, const QString& commandI
         reply(false, {}, !command ? u"没有这个命令"_s : offText(m_catalog, pluginId));
         return id;
     }
-    // The AI's and the command line's calls come from programs with the
-    // user's normal rights: never through a plugin running as administrator
-    // (AiBridge does not offer it either).
-    if (runsElevated(pluginId)) {
-        reply(false, {}, u"这个插件以管理员身份运行，不给 AI 和命令行用"_s);
-        return id;
-    }
     if (command->zeroCode()) {
         Items items = runZeroCode(*command, text, m_options.locale);
         if (items.size() > limit)
@@ -2626,6 +2512,18 @@ void Host::shutdown(bool grace)
     failCommandCalls({}, u"Win顺 正在退出"_s);
 }
 
+bool Host::quiet(const QString& id) const
+{
+    const auto it = m_plugins.find(id);
+    if (it == m_plugins.end())
+        return false;
+    const Plugin& p = *it->second;
+    const bool calls = std::ranges::any_of(m_commandCalls, [&id](const auto& call) { return call.second->pluginId == id; });
+    return p.phase == Plugin::Phase::Ready && !p.inflight && !p.pending && !p.waiting && p.actions.empty() && p.toolCalls.empty()
+        && p.settingsPending.empty() && p.settingsInFlight.empty() && p.runs.empty() && !(p.session && p.session->pending() > 0)
+        && !calls && !(p.report && p.report->tone == u"busy");
+}
+
 Host::State Host::state(const QString& id) const
 {
     State s;
@@ -2646,6 +2544,7 @@ Host::State Host::state(const QString& id) const
     const Plugin& p = *it->second;
     s.pid = p.inProcess ? 0 : p.pid; // the runner's own memory is not this plugin's
     s.error = p.error;
+    s.startFailed = p.startFailed;
     s.timeouts = p.timeouts;
     s.report = p.report;
     s.elevated = p.elevated && (p.phase == Plugin::Phase::Starting || p.phase == Plugin::Phase::Ready);

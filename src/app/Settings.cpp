@@ -6,6 +6,7 @@
 #include "WebSearchConfig.h"
 #include "PreviewShortcut.h"
 #include "platform/HotkeyText.h"
+#include "platform/IniStore.h"
 #include "PathText.h"
 #include "Query.h"
 #include "SwitchWire.h"
@@ -21,6 +22,7 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QFile>
+#include <QMutex>
 #include <QOperatingSystemVersion>
 #include <QRegularExpression>
 #include <QSet>
@@ -44,6 +46,10 @@ namespace ws {
 namespace {
 
 QString g_profile; // see Settings::useProfile()
+// Settings::filePath(), asked of QSettings once: a QSettings of the file made
+// on the GUI thread waits on the file's mutex while the writer has it.
+QMutex g_filePathMutex;
+QString g_filePath;
 
 // Never indexed: system stores and machine-generated caches nobody searches.
 // Forward slashes keep the INI file readable; %VARS% are expanded.
@@ -708,7 +714,10 @@ QString Settings::normalizedJumpKeys(const QString& keys)
 
 QString Settings::filePath()
 {
-    return QSettings(QSettings::IniFormat, QSettings::UserScope, u"WinShun"_s, u"WinShun"_s).fileName();
+    const QMutexLocker locked(&g_filePathMutex);
+    if (g_filePath.isEmpty())
+        g_filePath = QSettings(QSettings::IniFormat, QSettings::UserScope, u"WinShun"_s, u"WinShun"_s).fileName();
+    return g_filePath;
 }
 
 QString Settings::storedRenderer()
@@ -747,6 +756,8 @@ void Settings::useProfile(const QString& folder)
 {
     g_profile = QDir::toNativeSeparators(QDir(folder).absolutePath());
     QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, g_profile); // <folder>\WinShun\WinShun.ini
+    const QMutexLocker locked(&g_filePathMutex);
+    g_filePath.clear();
 }
 
 QString Settings::profile()
@@ -1006,6 +1017,7 @@ bool Settings::exists()
 
 void Settings::load()
 {
+    ini::flush(filePath(), std::chrono::seconds(3)); // what save() asked for, read back
     QSettings s(QSettings::IniFormat, QSettings::UserScope, u"WinShun"_s, u"WinShun"_s);
     const Settings d = defaults();
     // Before anything below writes to it: nothing in it, a new install.
@@ -1288,6 +1300,7 @@ void Settings::load()
     }
 
     autoUpdate = readOrDefault(s, u"Update/Automatic"_s, d.autoUpdate);
+    pluginAutoUpdate = readOrDefault(s, u"Update/Plugins"_s, autoUpdate);
     usageReport = readOrDefault(s, u"Update/UsageReport"_s, d.usageReport);
     // Picked folders some program garbled before they were kept (#346): as they were.
     backupFolder = ungarbledPath(readOrDefault(s, u"Backup/Folder"_s, d.backupFolder));
@@ -1383,6 +1396,8 @@ void Settings::load()
     } else {
         contentIndex = s.value(u"Content/Index"_s).toBool();
     }
+    contentIndexPaused = readOrDefault(s, u"Content/IndexPaused"_s, d.contentIndexPaused);
+    contentIndexWhenIdle = readOrDefault(s, u"Content/IndexWhenIdle"_s, d.contentIndexWhenIdle);
     contentInLowPriority = readOrDefault(s, u"Content/IncludeSystemFolders"_s, d.contentInLowPriority);
     contentDocuments = readOrDefault(s, u"Content/Documents"_s, d.contentDocuments);
 
@@ -1434,6 +1449,7 @@ void Settings::load()
     if (clipboardSearchBoxSide != u"far")
         clipboardSearchBoxSide = d.clipboardSearchBoxSide;
     clipboardSearchBox = readOrDefault(s, u"Clipboard/SearchBox"_s, d.clipboardSearchBox);
+    clipboardSimple = readOrDefault(s, u"Clipboard/Simple"_s, d.clipboardSimple);
     clipboardExcludedApps = readOrDefault(s, u"Clipboard/ExcludedApps"_s, d.clipboardExcludedApps);
     clipboardNumberKeys = readOrDefault(s, u"Clipboard/NumberKeys"_s, d.clipboardNumberKeys).trimmed().toLower();
     if (clipboardNumberKeys != u"ctrl" && clipboardNumberKeys != u"off")
@@ -1567,16 +1583,22 @@ void Settings::load()
         s.setValue(u"Plugins/SwitchesMigrated"_s, true);
         s.sync();
     }
+    settle(); // an ini edited by hand, the index off and still 暂停
 }
 
 void Settings::save() const
 {
-    saveChecked();
+    ini::write(filePath(), [settings = *this](QSettings& s) { settings.writeTo(s); });
 }
 
 bool Settings::saveChecked() const
 {
-    QSettings s(QSettings::IniFormat, QSettings::UserScope, u"WinShun"_s, u"WinShun"_s);
+    return ini::writeAndWait(filePath(), [settings = *this](QSettings& s) { settings.writeTo(s); }, std::chrono::seconds(3));
+}
+
+// On the writer thread (ini::write), with a copy of the settings.
+void Settings::writeTo(QSettings& s) const
+{
     s.setValue(u"Setup/Completed"_s, onboardingComplete);
     s.setValue(u"Setup/CapturePending"_s, onboardingCapturePending);
     s.setValue(u"Launcher/DoubleCtrl"_s, doubleCtrl);
@@ -1741,6 +1763,7 @@ bool Settings::saveChecked() const
     s.setValue(u"Appearance/Corners"_s, corners);
     s.setValue(u"Appearance/UiStyle"_s, uiStyle);
     s.setValue(u"Update/Automatic"_s, autoUpdate);
+    s.setValue(u"Update/Plugins"_s, pluginAutoUpdate);
     s.setValue(u"Update/UsageReport"_s, usageReport);
     s.setValue(u"Backup/Folder"_s, backupFolder);
     for (const auto& [key, list] : {std::pair {u"Apps/PortableFolders"_s, &portableFolders}, std::pair {u"Apps/Hidden"_s, &hiddenApps}}) {
@@ -1775,6 +1798,8 @@ bool Settings::saveChecked() const
     for (std::size_t k = 0; k < ContentSizeLimits::kKinds; ++k)
         s.setValue(kContentSizeKeys[k], contentMaxSizeMB[k]);
     s.setValue(u"Content/Index"_s, contentIndex);
+    s.setValue(u"Content/IndexPaused"_s, contentIndexPaused);
+    s.setValue(u"Content/IndexWhenIdle"_s, contentIndexWhenIdle);
     s.setValue(u"Content/IncludeSystemFolders"_s, contentInLowPriority);
     s.setValue(u"Content/Documents"_s, contentDocuments);
     s.setValue(u"Clipboard/Enabled"_s, clipboard);
@@ -1804,6 +1829,7 @@ bool Settings::saveChecked() const
     s.setValue(u"Clipboard/PasteElevated"_s, clipboardPasteElevated);
     s.setValue(u"Clipboard/SearchBoxSide"_s, clipboardSearchBoxSide);
     s.setValue(u"Clipboard/SearchBox"_s, clipboardSearchBox);
+    s.setValue(u"Clipboard/Simple"_s, clipboardSimple);
     s.setValue(u"Clipboard/ExcludedApps"_s, clipboardExcludedApps);
     s.setValue(u"Clipboard/NumberKeys"_s, clipboardNumberKeys);
     s.setValue(u"Clipboard/QuickPaste"_s, clipboardQuickPaste);
@@ -1856,8 +1882,6 @@ bool Settings::saveChecked() const
     webplugin::store(*web, webShortcuts, webSuggestions, webFallback, webBrowser);
     writePlugins(s, pluginConfigs);
     s.setValue(u"Plugins/WebSearchMigrated"_s, true);
-    s.sync();
-    return s.status() == QSettings::NoError;
 }
 
 ContentSizeLimits Settings::contentSizeLimits() const

@@ -5,6 +5,7 @@
 #include "UpdateDelta.h"
 #include "UsageReport.h"
 #include "platform/Http.h"
+#include "platform/IniStore.h"
 #include "platform/Integrity.h"
 #include "platform/Shell.h"
 
@@ -17,7 +18,6 @@
 #include <QPointer>
 #include <QRandomGenerator>
 #include <QRegularExpression>
-#include <QSettings>
 #include <QStandardPaths>
 #include <QThreadPool>
 #include <QUuid>
@@ -59,10 +59,10 @@ constexpr auto kStageFolder = ".winshun-update-new";
 constexpr auto kBackupFolder = ".winshun-update-old";
 
 // Where the checks are remembered: next to the index, not in the settings
-// file the user edits.
-QSettings state()
+// file the user edits. In memory, written off this thread (ini::Store).
+ini::Store& state()
 {
-    return QSettings(Settings::dataDir() + u"\\update.ini"_s, QSettings::IniFormat);
+    return ini::Store::of(Settings::dataDir() + u"\\update.ini"_s);
 }
 
 QString appDir()
@@ -176,6 +176,25 @@ Updater::Updater(QObject* parent)
             emit installChanged();
         }
     });
+    m_pluginWait.setSingleShot(true);
+    m_pluginWait.setInterval(kPluginWaitMs);
+    connect(&m_pluginWait, &QTimer::timeout, this, [this] {
+        if (m_stage != Stage::Plugins)
+            return;
+        qInfo() << "Update: the plugins were not ready in time, the new version fetches the rest";
+        switchOver();
+    });
+}
+
+void Updater::setPluginsPending(std::function<bool()> pending)
+{
+    m_pluginsPending = std::move(pending);
+}
+
+void Updater::pluginsReady()
+{
+    if (m_stage == Stage::Plugins)
+        switchOver();
 }
 
 void Updater::afterStart()
@@ -227,6 +246,8 @@ QString Updater::installStage() const
         return u"downloading"_s;
     case Stage::Verifying:
         return u"verifying"_s;
+    case Stage::Plugins:
+        return u"plugins"_s;
     case Stage::Installing:
         return u"installing"_s;
     }
@@ -441,7 +462,7 @@ void Updater::finishCheck(int status, const QByteArray& body, unsigned long erro
         return;
     }
     if (manual) {
-        QSettings s = state();
+        ini::Store& s = state();
         s.setValue(u"PromptedVersion"_s, latest->version);
         s.setValue(u"PromptedAt"_s, QDateTime::currentDateTime());
         emit found(true);
@@ -459,7 +480,7 @@ bool Updater::urgent() const
 // (release::announceDue): drawn once, kept beside the checks.
 int Updater::rolloutSlot()
 {
-    QSettings s = state();
+    ini::Store& s = state();
     bool ok = false;
     const int kept = s.value(u"RolloutSlot"_s).toInt(&ok);
     if (ok && kept >= 0 && kept < release::kRolloutSeconds)
@@ -479,7 +500,7 @@ void Updater::announceIfDue()
         return;
     if (!shouldRemind(m_release->version))
         return;
-    QSettings s = state();
+    ini::Store& s = state();
     s.setValue(u"PromptedVersion"_s, m_release->version);
     s.setValue(u"PromptedAt"_s, QDateTime::currentDateTime());
     emit found(false);
@@ -489,7 +510,7 @@ void Updater::announceIfDue()
 // (daily when pushed at once).
 bool Updater::shouldRemind(const QString& version) const
 {
-    const QSettings s = state();
+    const ini::Store& s = state();
     if (s.value(u"SkippedVersion"_s).toString() == version)
         return false;
     const auto interval = urgent() ? std::chrono::seconds(kRemindIntervalNow) : std::chrono::seconds(kRemindInterval);
@@ -550,7 +571,9 @@ void Updater::fail(const QString& problem)
 
 void Updater::setPending(const QString& version)
 {
-    QSettings s = state();
+    // On disk before the program ends for the update: main() waits for the
+    // settings writer as it ends.
+    ini::Store& s = state();
     if (version.isEmpty()) {
         s.remove(u"PendingVersion"_s);
         s.remove(u"PendingAt"_s);
@@ -558,7 +581,6 @@ void Updater::setPending(const QString& version)
         s.setValue(u"PendingVersion"_s, version);
         s.setValue(u"PendingAt"_s, QDateTime::currentDateTime());
     }
-    s.sync();
 }
 
 void Updater::install()
@@ -617,6 +639,9 @@ void Updater::install()
         }
     }
     m_job = job;
+    // Before the download: one that fails at once comes back to Idle after
+    // it, which is what lets the plugins go (installChanged).
+    emit installStarted(job->release.version);
     startDownload(job);
 }
 
@@ -819,6 +844,21 @@ void Updater::verified(const std::shared_ptr<Job>& job, const Verdict& verdict)
             fail(tr("下载的安装包没有通过检查（已删除），没有安装。请重试。"));
         return;
     }
+    // The plugins coming along, when still on their way: one restart for both.
+    if (m_pluginsPending && m_pluginsPending()) {
+        setStage(Stage::Plugins);
+        m_pluginWait.start();
+        return;
+    }
+    switchOver();
+}
+
+void Updater::switchOver()
+{
+    m_pluginWait.stop();
+    const std::shared_ptr<Job> job = m_job;
+    if (!job || job->cancel)
+        return;
     setStage(Stage::Installing);
     if (job->kind == update::Kind::Portable)
         runPortableSwap(job);
@@ -1074,14 +1114,16 @@ Read-Host %11 | Out-Null
 // asked for (or newer), or it is not, and the old one was kept or put back.
 void Updater::reportLastUpdate()
 {
-    QSettings s = state();
+    const ini::Store& s = state();
     const QString pending = s.value(u"PendingVersion"_s).toString();
     if (pending.isEmpty() || m_stage != Stage::Idle)
         return;
     setPending({});
     const QString current = currentVersion();
     if (release::sameVersion(current, pending) || release::isNewer(current, pending))
-        emit notice(tr("Win顺 已更新到 %1").arg(current), tr("设置、索引和剪贴板记录都还在。"));
+        emit notice(tr("Win顺 已更新到 %1").arg(current),
+            m_pluginsUpdated > 0 ? tr("%n 个插件也一起更新了。设置、索引和剪贴板记录都还在。", "", m_pluginsUpdated)
+                                 : tr("设置、索引和剪贴板记录都还在。"));
     else {
         // What held the files, when that was why (GitHub #300): the log of the
         // Setup just run, not one left by an update long ago.

@@ -17,6 +17,8 @@
 #include <cmath>
 #include <utility>
 
+class QSettings;
+
 namespace ws::ntfs {
 enum class ServiceState; // ServiceVolumeAccess.h
 }
@@ -513,7 +515,11 @@ struct Settings {
     QString uiStyle = QStringLiteral("fluent"); // fluent | brand | tactile | liquid: 界面风格 (Theme.style, themes/)
 
     // [Update]
-    bool autoUpdate = true; // look for new versions on GitHub (see Updater)
+    bool autoUpdate = true; // look for new versions of Win顺 now and then, and remind (see Updater)
+    // Plugin updates that ask for nothing new put in place by themselves, and
+    // taken along when Win顺 updates (PluginUpdates). Unset: as autoUpdate,
+    // which covered both before 0.56.0.
+    bool pluginAutoUpdate = true;
     bool usageReport = true; // once a day, this computer counted as a user (Updater::setReporting)
 
     // [Backup]
@@ -604,6 +610,14 @@ struct Settings {
     // for new installs (内容 reads the files then, slower); the 内容 strip
     // has a switch for it. An ini from before without the key keeps it on.
     bool contentIndex = false;
+    // Its 暂停 (the settings' row, the tray menu): no file read for it until
+    // 继续, across restarts too; what it holds is kept. Goes with the index
+    // it held: off while the index is off (settle()).
+    bool contentIndexPaused = false;
+    // Its large rounds (a first build, a folder copied in) only while the
+    // computer is idle (ContentIndexer::setIdleOnly), for laptops that run
+    // hot. Kept while the index is off: a liking, not a state of the index.
+    bool contentIndexWhenIdle = false;
     bool contentInLowPriority = false; // 内容 also looks in system, program and tool folders
     bool contentDocuments = true; // and in Word, Excel, PowerPoint and PDF files (documentExtensions())
 
@@ -664,6 +678,9 @@ struct Settings {
     QString clipboardSearchBoxSide = QStringLiteral("near"); // near | far: the search box's end, by the caret or away from it
     // The window's search box; off, typing searches nothing and the row keeps only its buttons (feedback 2026-11-08).
     bool clipboardSearchBox = true;
+    // 简洁样式: as Windows' own history, each row only what was copied; the window's buttons,
+    // the rows' signs, sources and times, and the footer out of the way (feedback 2026-11-30).
+    bool clipboardSimple = false;
     // The clipboard's hotkey held after it opened the window, as Ditto's
     // "Move selection on open hot key" (GitHub #107, hotkeysteps): its key
     // again moves to the next older entry, letting go pastes it. Off: Win+V
@@ -780,9 +797,23 @@ struct Settings {
     static Settings defaults();
     static bool exists(); // false on the very first run
 
+    // WinShun.ini is written on ini::write()'s thread (QSettings' sync may
+    // wait 30 s for its lock file; diagnostics 2026-11-30). load() reads what
+    // this program asked to be written so far (it waits for that, up to 3 s).
     void load();
     void save() const;
-    bool saveChecked() const; // sync to disk; the welcome screen must not continue after a failed save
+    // What follows from the other settings, after load() and each edit
+    // (App::settingsEdited): the content index's 暂停 goes with the index it
+    // held, so that one turned off, cleared and on again is read at once.
+    void settle()
+    {
+        if (!contentSearch || !contentIndex)
+            contentIndexPaused = false;
+    }
+    // Waits up to 3 s: false when it could not be written (the welcome screen
+    // must not continue after a failed save); still on its way then: true.
+    bool saveChecked() const;
+    void writeTo(QSettings& s) const; // every key, as save() writes them
 
     bool operator==(const Settings&) const = default;
 
