@@ -167,6 +167,8 @@ Window {
         hasRows: list.visible
         trigger: window.bar.letterJumpKey
         letters: window.bar.letterJumpKeys
+        onOpenPendingChanged: window.bar.watchOpeningKeys(numberHints, openPending && openDelayMs > 0)
+        onOpenDelayMsChanged: window.bar.watchOpeningKeys(numberHints, openPending && openDelayMs > 0)
     }
     // A click while an opening waits for its letters (自动直达延迟): a click
     // into the box is for typing, as ever. Over everything (the box takes a

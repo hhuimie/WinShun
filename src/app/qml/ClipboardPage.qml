@@ -198,6 +198,8 @@ Item {
         hasRows: list.count > 0
         trigger: page.clipboard.letterJumpKey
         letters: page.clipboard.letterJumpKeys
+        onOpenPendingChanged: page.clipboard.watchOpeningKeys(numberHints, openPending && openDelayMs > 0)
+        onOpenDelayMsChanged: page.clipboard.watchOpeningKeys(numberHints, openPending && openDelayMs > 0)
     }
     // A click while an opening waits for its letters (自动直达延迟): done by
     // hand, as a key typed; the letters do not come after it. Over everything
