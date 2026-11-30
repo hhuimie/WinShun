@@ -1,0 +1,59 @@
+name: Windows IME field comparison probe
+
+on:
+  push:
+    branches:
+      - diagnostic/ime-field-probe
+    paths:
+      - 'tools/ime-field-probe/**'
+      - '.github/workflows/windows-ime-field-probe.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.14'
+      - name: Install matching Qt runtime and build tools
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: 6.12.1
+          arch: win64_msvc2022_64
+          archives: qtbase qtdeclarative qttools
+          modules: qttasktree
+          aqtsource: https://github.com/miurahr/aqtinstall/archive/8e4ea786f8a4f9dc578516738a137dec80a0362c.zip
+          setup-python: false
+          cache: true
+      - name: Build, test, and verify deployed probe
+        shell: pwsh
+        run: |
+          $qmake = Get-Command qmake.exe -ErrorAction Stop
+          $qtDir = Split-Path (Split-Path $qmake.Source -Parent) -Parent
+          ./tools/ime-field-probe/build.ps1 -QtDir $qtDir
+      - name: Upload verified portable probe
+        uses: actions/upload-artifact@v4
+        with:
+          name: WinShun-ime-field-probe-x64
+          if-no-files-found: error
+          compression-level: 0
+          path: |
+            dist/ime-field-probe/*.zip
+            dist/ime-field-probe/SHA256SUMS.txt
+            dist/ime-field-probe/SOURCE_COMMIT.txt
+      - name: Upload probe self-test evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ime-field-probe-evidence
+          if-no-files-found: warn
+          path: |
+            build/ime-field-probe/evidence/
+            build/ime-field-probe/package-evidence/
+            build/ime-field-probe/Testing/Temporary/LastTest.log
