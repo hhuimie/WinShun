@@ -62,6 +62,7 @@ qt_add_executable(WinShun WIN32
     DropPieHelper.cpp DropPieHelper.h
     AiSettings.cpp AiSettings.h
     App.cpp App.h
+    LauncherInputTrace.cpp LauncherInputTrace.h
     platform/PluginHotkeys.cpp platform/PluginHotkeys.h
     platform/PlainHotkeys.cpp platform/PlainHotkeys.h
     ClipboardDisplay.cpp ClipboardDisplay.h ClipboardDisplayProtocol.h

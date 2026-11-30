@@ -71,7 +71,13 @@ Win顺 在读取任何设置之前按以下优先级确定目录：
 
 > **隐私底线（永不记录、永不入包）**：`WinShun.ini`、系统凭据、剪贴板正文/图片载荷/哈希、文件索引原件、文档正文、搜索词与历史、MCP/插件对话、窗口标题、OCR 文字、原始按键内容、屏幕事件中的显示器名称。
 
-### 2.2 显示渲染、卡顿与崩溃保护
+### 2.2 主搜索框输入法时序诊断
+
+`LauncherInputTrace` 仅在进程环境 `WINSHUN_IME_TRACE=1` 且启动参数显式传入非空 `--profile <目录>` 时挂接主搜索窗口；默认关闭。它复用窗口子类与 Qt 事件/属性通知，观察原生按键是否被输入法接管、组字/候选通知、字段事件、焦点和 `NumberHints` 的打开/取消/到期顺序。日志事件为 `launcher-input-trace`，用 `openingId/seq/us` 关联同一次打开，每次最多 15 秒、512 条，达到边界明确记录 `trace-timeout` 或 `trace-limit`。不消费或合成按键、不修改焦点/输入法/自动直达状态，不记录具体键、原文或候选内容；只记录消息类型、布尔状态、长度与属性类型。记录器只观察主搜索框，其他面板的共享 `NumberHints.traceOpen` 仍为 false。
+
+隔离复测配置仍须关闭 `ExplorerMenu/UriProtocol` 等用户环境集成。主搜索框在原生显示/激活前分配 openingId，QML 的 opened 只作为同次打开的语义标记。输入路径只缓存快照，关闭/隐藏/限额/超时后由后台线程写盘；每个观察器最多一个待写批次，繁忙时丢弃新批次，并在下次成功批次首条标注 `droppedBatches`。应按捕获时的 `openingId/seq/us` 排序，日志顶层 time 为实际写盘时间；有丢弃或截断时不能把缺少事件解释成没有输入。诊断构建和 QtTest 的验证边界见 [输入路径验证记录](../validation/letter-jump-ime-path/README.md)。合成消息测试不能代替真实输入法复现。
+
+### 2.3 显示渲染、卡顿与崩溃保护
 
 - **显示自检（`DisplayDiagnostics` / `TextCheck` / `DisplaySetup`）**：记录 `ui-font`、`screens`、`graphics`/`graphics-error`（含 `capture-overlay-<n>`）、`power`、`fonts-changed`（2 秒节流）与 `font-database-changed`。`TextCheck` 每 10 分钟最多自检一次最近使用的 6 个高亮字体（对固定样例 `textcheck::sample()` 按横坐标比对字形编号）。若自检正常但屏幕错字，故障在渲染线程字形纹理缓存层。导出时 GUI 线程采集 `display`，后台 `platform/DisplaySetup` 补充 `monitors`、`graphics_settings`、`driver_settings` 与近 14 天 `display_events`（含 Display 4101 TDR）。
 - **`UiStallWatch` 无锁取栈**：主程序每 2 秒探测（空闲 1 分钟暂停、排除睡眠），2 秒未应答立即写 `ui-stall`（≤48 帧，仅 x64）；截图插件在遮罩期间每 100 ms 探测、300 ms 触发，首次采样同步抓其余线程去重调用栈分段写入 `ui-stall-threads`。仅对 Windows 系统目录模块附加 4 KB 内最近导出函数名。**硬约束**：暂停目标线程期间仅拷贝 ≤256 KB 栈顶即刻放行，离线回溯，暂停期间绝不分配内存、查表或写日志。
@@ -79,10 +85,11 @@ Win顺 在读取任何设置之前按以下优先级确定目录：
 - **`CrashRecord`（`src/app/platform/CrashRecord.*`）**：拦截 `abort()`/`std::terminate` 与未处理 SEH，**仅用栈缓冲与 Win32 API** 写 `diagnostics\crash.txt`（原因、异常、线程、`activity`、≤64 帧），下次启动转为 `app-crash` 并删除。`qFatal` 直接 `__fastfail` 不经 `abort()`，记录在 `WinShun.log`。
 - **剪贴板 OCR 崩溃守卫（`Clipboard::takeCrashedReading`）**：读图前写 `clipboard\reading-picture`，完后删；重启残留时首次后置重试，连续两次永久跳过并记 `clipboard-picture-not-read`。
 
-### 2.3 诊断事件速查表
+### 2.4 诊断事件速查表
 
 | 事件名 | 来源 | 核心内容与频控 |
 |---|---|---|
+| `launcher-input-trace` / `launcher-input-trace-unavailable` | `LauncherInputTrace` | 仅显式隔离诊断：原生/Qt/直达状态机时序；每次打开最多 15 秒、512 条；或挂接失败原因 |
 | `app-start` / `app-crash` | `main.cpp` / `CrashRecord` | 启动环境与权限；上次闪退原因/线程/`activity`/调用栈 |
 | `update-check` | `Updater::finishCheck` | 更新服务的回答（版本或失败码）、本机版本、正在安装与否、界面上显示的版本、已跳过的版本；手动检查每次都记，自动检查只在回答变了时记 |
 | `app-message-repeated` | `RepeatFilter` | 10 秒内重复超 3 次的 `WinShun.log` 折叠计数 |

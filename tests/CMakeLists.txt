@@ -398,6 +398,19 @@ add_test(NAME tst_launchernavigation COMMAND tst_launchernavigation)
 set_tests_properties(tst_launchernavigation PROPERTIES
     ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
 
+# Isolated input observation on a hidden native window and the real opening timer.
+qt_add_executable(tst_launcherinputtrace tst_launcherinputtrace.cpp
+    ${PROJECT_SOURCE_DIR}/src/app/LauncherInputTrace.cpp
+    ${PROJECT_SOURCE_DIR}/src/app/LauncherInputTrace.h)
+target_include_directories(tst_launcherinputtrace PRIVATE ${PROJECT_SOURCE_DIR}/src/app)
+target_compile_definitions(tst_launcherinputtrace PRIVATE WINSHUN_QML_DIR="${PROJECT_SOURCE_DIR}/src/app/qml")
+target_link_libraries(tst_launcherinputtrace PRIVATE wscore Qt6::Quick Qt6::Test comctl32 imm32 user32)
+set_target_properties(tst_launcherinputtrace PROPERTIES WIN32_EXECUTABLE FALSE QT_QML_MODULE_NO_IMPORT_SCAN TRUE)
+add_test(NAME tst_launcherinputtrace COMMAND tst_launcherinputtrace -o -,txt)
+set_tests_properties(tst_launcherinputtrace PROPERTIES RUN_SERIAL TRUE TIMEOUT 30
+    ENVIRONMENT "QT_QPA_PLATFORM=windows;QT_QUICK_BACKEND=software"
+    ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>;QT_PLUGIN_PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>/../plugins")
+
 add_test(NAME tst_searchlogo COMMAND $<TARGET_FILE:WinShun>
     --preview-results "${CMAKE_CURRENT_BINARY_DIR}/search-logo" --search-logo --renderer d3d11)
 set_tests_properties(tst_searchlogo PROPERTIES RUN_SERIAL TRUE TIMEOUT 90

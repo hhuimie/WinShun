@@ -44,6 +44,7 @@
 #include "KeyChord.h"
 #include "KeyPresser.h"
 #include "Launcher.h"
+#include "LauncherInputTrace.h"
 #include "McpServer.h"
 #include "McpTools.h"
 #include "MissingFiles.h"
@@ -1607,6 +1608,8 @@ bool App::createWindow()
     m_searchField = m_window->findChild<QQuickItem*>(u"searchField"_s);
     if (m_searchField)
         m_searchField->installEventFilter(this); // the input method's questions, while it is in the box
+    LauncherInputTrace::attach(m_window, m_searchField, m_window->findChild<QObject*>(u"launcherNumberHints"_s),
+        m_launcher.get(), QCoreApplication::arguments().contains(u"--profile"_s) && !Settings::profile().isEmpty());
     connect(m_window, &QWindow::activeChanged, this, [this] {
         if (m_window && !m_window->isActive()) {
             if (!m_lettersPending)
@@ -4241,6 +4244,7 @@ void App::applyLettersOnOpen(bool forceRecheck)
     if (!wasPending)
         ++m_lettersGuardRetries;
     m_lettersSwitch = win::mergeLettersSwitch(m_lettersSwitch, done);
+    LauncherInputTrace::inputModeApplied(m_window, done, wasPending, m_lettersGuard, m_lettersGuardRetries);
     if (!done.changed)
         return;
     qInfo().noquote() << u"Input method to English on opening%1: open %2 -> %3, conversion 0x%4 -> 0x%5"_s
@@ -6863,6 +6867,7 @@ void App::showLauncher(const QString& asked, const std::optional<taskbar::Spot>&
 {
     if (!m_window)
         return;
+    LauncherInputTrace::beginOpening(m_window);
     m_pendingSettings.reset();
     // Opened for nothing in particular just after a copy (GitHub #171): the
     // copy is what is searched, selected so that typing replaces it.

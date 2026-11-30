@@ -27,6 +27,10 @@ import QtQuick
 Item {
     id: hints
 
+    property bool traceOpen: false // enabled only by the isolated launcher diagnostic
+    signal openTrace(string stage)
+    function reportOpen(stage) { if (traceOpen) openTrace(stage) }
+
     property string mode: "held"
     property int key: -1
     property bool listening: false
@@ -79,6 +83,7 @@ Item {
     }
     // The panel came up (its shown): the letters, if it is to open with them.
     function opened() {
+        reportOpen("opened")
         cancelOpen()
         reset()
         leave()
@@ -90,6 +95,7 @@ Item {
     }
     // The native window has been revealed, not merely shown while still cloaked.
     function presented() {
+        reportOpen("presented")
         if (!openPending || openPresented)
             return
         openPresented = true
@@ -102,15 +108,19 @@ Item {
         }
     }
     function cancelOpen() {
+        reportOpen("cancelOpen")
         openDelay.stop()
         openPending = false
     }
     function closed() {
+        reportOpen("closing")
         cancelOpen()
         reset()
         leave()
+        reportOpen("closed")
     }
     function startOpened() {
+        reportOpen("startOpened")
         if (!openPending || !listening)
             return
         openWaited = true
@@ -123,6 +133,7 @@ Item {
         cancelOpen()
         jumping = true
         jumpedOnOpen = true
+        reportOpen("entered")
     }
     // The letter of the row that many rows after the first in view; "" for none.
     function letterOf(offset: int): string {
@@ -146,6 +157,7 @@ Item {
         return c.length > 0 ? letters.indexOf(c) : -1
     }
     function press(event) {
+        reportOpen("press")
         if (openPending && ![Qt.Key_Shift, Qt.Key_Control, Qt.Key_Alt, Qt.Key_Meta].includes(event.key))
             cancelOpen() // typing chooses search for this opening; a later pause does not rearm it
         if (!event.isAutoRepeat) {
@@ -171,6 +183,7 @@ Item {
         }
     }
     function release(event) {
+        reportOpen("release")
         if (event.isAutoRepeat)
             return
         if (event.key === jumpKey) {
@@ -208,7 +221,10 @@ Item {
         startOpened()
     }
     onStartOnOpenChanged: if (!startOnOpen) cancelOpen()
-    onComposingChanged: if (composing) cancelOpen()
+    onComposingChanged: {
+        reportOpen("composingChanged")
+        if (composing) cancelOpen()
+    }
     onHasRowsChanged: startOpened()
     onModeChanged: reset()
     onKeyChanged: { reset(); leave() }
@@ -219,6 +235,7 @@ Item {
     Timer {
         id: openDelay
         onTriggered: {
+            hints.reportOpen("timerTriggered")
             hints.openDelayElapsed = true
             hints.startOpened()
         }
