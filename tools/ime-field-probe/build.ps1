@@ -38,6 +38,17 @@ if (Test-Path -LiteralPath (Join-Path $repo 'LICENSE')) {
 $commit = (& git -C $repo rev-parse HEAD).Trim()
 if ($LASTEXITCODE -or $commit -notmatch '^[0-9a-f]{40}$') { throw 'Source identity could not be established.' }
 $commit | Set-Content -LiteralPath (Join-Path $package 'SOURCE_COMMIT.txt') -Encoding ascii
+function Invoke-Probe([string]$argumentLine) {
+    $process = Start-Process -FilePath $exe -ArgumentList $argumentLine -NoNewWindow -PassThru
+    try {
+        if (-not $process.WaitForExit(30000)) {
+            $process.Kill()
+            $process.WaitForExit()
+            throw 'Deployed self-test timed out; evidence is preserved.'
+        }
+        return $process.ExitCode
+    } finally { $process.Dispose() }
+}
 $runtimeVars = @('PATH','QT_PLUGIN_PATH','QT_QPA_PLATFORM_PLUGIN_PATH','QML_IMPORT_PATH','QML2_IMPORT_PATH','QT_IM_MODULE','QT_IM_MODULES','QT_QPA_PLATFORM','QT_QUICK_BACKEND')
 $saved = @{}
 foreach ($name in $runtimeVars) { $saved[$name] = [Environment]::GetEnvironmentVariable($name, 'Process') }
@@ -50,10 +61,10 @@ try {
     $env:QT_QUICK_BACKEND = 'software'
     foreach ($mode in @('default','tsf-prewarm')) {
         $testOut = Join-Path $build "package-evidence/$mode"
-        $arguments = @('--self-test','--verify-deployed','--output',$testOut)
-        if ($mode -eq 'tsf-prewarm') { $arguments += '--tsf-prewarm' }
-        & $exe @arguments
-        if ($LASTEXITCODE) { throw "Deployed probe failed in mode $mode." }
+        $arguments = '--self-test --verify-deployed --output "{0}"' -f $testOut
+        if ($mode -eq 'tsf-prewarm') { $arguments += ' --tsf-prewarm' }
+        $probeExit = Invoke-Probe $arguments
+        if ($probeExit -ne 0) { throw "Deployed probe failed in mode $mode (exit $probeExit)." }
         $result = Get-Content -Raw -LiteralPath (Join-Path $testOut 'self-test.json') | ConvertFrom-Json
         if ($result.passed -ne $true -or $result.realImeTested -ne $false) { throw "Invalid self-test report for $mode." }
         $origin = @($result.checks | Where-Object { $_.name -eq 'deployed_qt_libraries_and_plugins_are_local' })
@@ -61,8 +72,8 @@ try {
         $reportFile = Join-Path $testOut 'self-test.json'
         $eventFile = Join-Path $testOut 'events.jsonl'
         $before = @((Get-FileHash -LiteralPath $reportFile).Hash, (Get-FileHash -LiteralPath $eventFile).Hash)
-        & $exe @arguments
-        if ($LASTEXITCODE -ne 2) { throw "Existing output was not rejected for $mode." }
+        $probeExit = Invoke-Probe $arguments
+        if ($probeExit -ne 2) { throw "Existing output was not rejected for $mode (exit $probeExit)." }
         $after = @((Get-FileHash -LiteralPath $reportFile).Hash, (Get-FileHash -LiteralPath $eventFile).Hash)
         if (Compare-Object $before $after) { throw "Existing evidence changed for $mode." }
     }
