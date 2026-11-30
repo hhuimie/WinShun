@@ -75,7 +75,7 @@ Win顺 在读取任何设置之前按以下优先级确定目录：
 
 `LauncherInputTrace` 仅在进程环境 `WINSHUN_IME_TRACE=1` 且启动参数显式传入非空 `--profile <目录>` 时挂接主搜索窗口；默认关闭。它复用窗口子类与 Qt 事件/属性通知，观察原生按键是否被输入法接管、组字/候选通知、字段事件、焦点和 `NumberHints` 的打开/取消/到期顺序。日志事件为 `launcher-input-trace`，用 `openingId/seq/us` 关联同一次打开，每次最多 15 秒、512 条，达到边界明确记录 `trace-timeout` 或 `trace-limit`。不消费或合成按键、不修改焦点/输入法/自动直达状态，不记录具体键、原文或候选内容；只记录消息类型、布尔状态、长度与属性类型。记录器只观察主搜索框，其他面板的共享 `NumberHints.traceOpen` 仍为 false。
 
-隔离复测配置仍须关闭 `ExplorerMenu/UriProtocol` 等用户环境集成。主搜索框在原生显示/激活前分配 openingId，QML 的 opened 只作为同次打开的语义标记。输入路径只缓存快照，关闭/隐藏/限额/超时后由后台线程写盘；每个观察器最多一个待写批次，繁忙时丢弃新批次，并在下次成功批次首条标注 `droppedBatches`。应按捕获时的 `openingId/seq/us` 排序，日志顶层 time 为实际写盘时间；有丢弃或截断时不能把缺少事件解释成没有输入。诊断构建和 QtTest 的验证边界见 [输入路径验证记录](../validation/letter-jump-ime-path/README.md)。合成消息测试不能代替真实输入法复现。
+`--profile` 仅隔离配置/数据，`main.cpp` 的单实例锁仍固定为 `Local\WinShun.Instance`。用户需手动退出旧版本后启动诊断副本，启动入口不得把请求转交给运行中的旧实例或自动结束它。隔离复测配置仍须关闭 `ExplorerMenu/UriProtocol` 等用户环境集成。主搜索框在原生显示/激活前分配 openingId，QML 的 opened 只作为同次打开的语义标记。输入路径只缓存快照，关闭/隐藏/限额/超时后由后台线程写盘；每个观察器最多一个待写批次，繁忙时丢弃新批次，并在下次成功批次首条标注 `droppedBatches`。应按捕获时的 `openingId/seq/us` 排序，日志顶层 time 为实际写盘时间；有丢弃或截断时不能把缺少事件解释成没有输入。诊断构建和 QtTest 的验证边界见 [输入路径验证记录](../validation/letter-jump-ime-path/README.md)。合成消息测试不能代替真实输入法复现。
 
 ### 2.3 显示渲染、卡顿与崩溃保护
 
