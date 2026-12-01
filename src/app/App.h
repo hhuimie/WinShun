@@ -1037,7 +1037,7 @@ private:
     QHash<QObject*, QMetaObject::Connection> m_openingKeyHints;
     std::uint64_t m_openingKeyWatchRun = 0;
     std::unique_ptr<numberkeys::Hook> m_openingKeyWatch;
-    std::vector<std::unique_ptr<numberkeys::Hook>> m_drainingOpeningKeyWatches;
+    std::map<std::uint64_t, std::unique_ptr<numberkeys::Hook>> m_drainingOpeningKeyWatches;
     std::uint64_t m_numberKeyRun = 0; // which hook a drained note belongs to
     std::unique_ptr<numberkeys::Hook> m_drainingNumberKeyHook; // done, until the digits it took are let go (Hook::drain)
     std::uint64_t m_drainingNumberKeyRun = 0;

@@ -6432,11 +6432,11 @@ void App::watchOpeningKeys(QObject* hints, bool watching)
         }
         if (!m_openingKeyHints.isEmpty())
             return;
-        ++m_openingKeyWatchRun;
+        const std::uint64_t run = m_openingKeyWatchRun++;
         if (m_openingKeyWatch) {
             if (m_openingKeyWatch->isActive()) {
                 m_openingKeyWatch->drain();
-                m_drainingOpeningKeyWatches.push_back(std::move(m_openingKeyWatch));
+                m_drainingOpeningKeyWatches.emplace(run, std::move(m_openingKeyWatch));
             } else {
                 m_openingKeyWatch.reset();
             }
@@ -6457,10 +6457,8 @@ void App::watchOpeningKeys(QObject* hints, bool watching)
     const std::uint64_t run = ++m_openingKeyWatchRun;
     m_openingKeyWatch = std::make_unique<numberkeys::Hook>(numberkeys::Modifier::Ctrl, 0,
         std::function<void(const numberkeys::Hook::Key&)>{},
-        [this] {
-            QMetaObject::invokeMethod(this, [this] {
-                std::erase_if(m_drainingOpeningKeyWatches, [](const auto& hook) { return hook->isFinished(); });
-            }, Qt::QueuedConnection);
+        [this, run] {
+            QMetaObject::invokeMethod(this, [this, run] { m_drainingOpeningKeyWatches.erase(run); }, Qt::QueuedConnection);
         },
         [this, run](const numberkeys::Hook::Key& key) {
             QMetaObject::invokeMethod(this, [this, run, key] {
