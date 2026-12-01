@@ -1894,7 +1894,7 @@ private slots:
         const auto folder = ws::splitFileTypeQuery(u"  :FoLdEr 报告 2026 "_s, types, u"folder");
         QCOMPARE(folder.type, std::optional<int>(-2));
         QCOMPARE(folder.words, u"报告 2026"_s);
-        const auto folders = ws::splitFileTypeQuery(u"fd: 报告"_s, types, u"folder");
+        const auto folders = ws::splitFileTypeQuery(u"fd: 报告"_s, types, u"fd");
         QCOMPARE(folders.type, std::optional<int>(-2));
         QCOMPARE(folders.words, u"报告"_s);
         const auto pictures = ws::splitFileTypeQuery(u":pictures"_s, types, u"folder");
@@ -1927,11 +1927,19 @@ private slots:
         QCOMPARE(loaded.folderKeyword, u"dir"_s);
         QVERIFY(loaded.showModifiedTime);
 
-        // `fd` is reserved for the built-in folders-only search category.
+        // Prefixes are reserved only by the user's configured categories.
         types[0].keyword = u"fd"_s;
         settings.fileTypes = types;
         settings.save();
         loaded.load();
+        QCOMPARE(loaded.fileTypes[0].keyword, u"fd"_s);
+        const auto documents = ws::splitFileTypeQuery(u":fd 报告"_s, loaded.fileTypes, loaded.folderKeyword);
+        QCOMPARE(documents.type, std::optional<int>(0));
+        QCOMPARE(documents.words, u"报告"_s);
+        settings.folderKeyword = u"fd"_s;
+        settings.save();
+        loaded.load();
+        QCOMPARE(loaded.folderKeyword, u"fd"_s);
         QVERIFY(loaded.fileTypes[0].keyword.isEmpty());
     }
 
@@ -2035,18 +2043,22 @@ private slots:
         loaded.load();
         QCOMPARE(loaded.quickFilters.size(), 6);
         QCOMPARE(loaded.quickFilters.last().name, u"第六个"_s);
-        QVERIFY(loaded.quickFilters.last().keyword.isEmpty()); // fd is reserved for folders-only search
+        QCOMPARE(loaded.quickFilters.last().keyword, u"fd"_s);
         QCOMPARE(loaded.quickFilters[1].sort, u"newest"_s);
         QVERIFY(loaded.quickFilters[3].sort.isEmpty());
         QVERIFY(loaded.quickFilters[0].sort.isEmpty());
         QCOMPARE(loaded.fileTypes.value(0).keyword, u"doc"_s);
         QCOMPARE(loaded.quickFilters[0].keyword, u"nobin"_s);
-        for (int i = 1; i < loaded.quickFilters.size(); ++i)
+        for (int i = 1; i < loaded.quickFilters.size() - 1; ++i)
             QVERIFY2(loaded.quickFilters[i].keyword.isEmpty(), qPrintable(loaded.quickFilters[i].name));
         loaded.save(); // one with a keyword is written with it, and read back so
         ws::Settings again;
         again.load();
         QCOMPARE(again.quickFilters, loaded.quickFilters);
+        again.folderKeyword = u"fd"_s;
+        again.save();
+        loaded.load();
+        QVERIFY(loaded.quickFilters.last().keyword.isEmpty()); // now taken by the configured folder prefix
         QVERIFY(!ws::Settings::quickFilterProblem(u"regex:("_s).isEmpty());
         QVERIFY(!ws::Settings::quickFilterProblem(u"  "_s).isEmpty());
         QVERIFY(ws::Settings::quickFilterProblem(u"!$RECYCLE.BIN\\"_s).isEmpty());

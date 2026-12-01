@@ -799,7 +799,7 @@ void DialogBar::search()
     request.currentFolderOnly = scope.currentFolderOnly;
     request.ownBox = true;
     request.browse = typed.type.has_value(); // a category alone lists that category
-    // `fd` (or the configured folder keyword): just folders, like the Files tab.
+    // The configured folder keyword selects folders only.
     request.scope = foldersOnly() || typed.type == -2 ? Scope::Folders : Scope::Files;
     request.kindOrder = m_kind == filedialog::Kind::Save ? KindOrder::FoldersFirst : KindOrder::FilesFirst;
     if (typed.type && *typed.type >= 0) {

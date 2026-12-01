@@ -10997,7 +10997,7 @@ private slots:
         const auto search = [&](const QString& text, bool ownBox, bool only = false) {
             spy.clear();
             SearchEngine::Request request; // as DialogBar::search asks, for an Open dialog
-            const FileTypeQuery typed = splitFileTypeQuery(text, {}, u"folder");
+            const FileTypeQuery typed = splitFileTypeQuery(text, {}, u"fd"); // user-configured folder prefix
             request.text = typed.words;
             request.currentFolder = programFiles;
             request.currentFolderOnly = only;

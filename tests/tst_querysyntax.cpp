@@ -210,8 +210,8 @@ private slots:
         QTest::newRow("trailing-both") << u"down folder:"_s << u"down"_s << -2;
         QTest::newRow("middle") << u"annual :pic report"_s << u"annual report"_s << 0;
         QTest::newRow("case") << u"report PIC:"_s << u"report"_s << 0;
-        QTest::newRow("fd-prefix") << u":fd report"_s << u"report"_s << -2;
-        QTest::newRow("fd-suffix") << u"report FD:"_s << u"report"_s << -2;
+        QTest::newRow("fd-prefix-unconfigured") << u":fd report"_s << u":fd report"_s << -1;
+        QTest::newRow("fd-suffix-unconfigured") << u"report FD:"_s << u"report FD:"_s << -1;
         QTest::newRow("quoted") << u"\":folder\""_s << u"\":folder\""_s << -1;
         QTest::newRow("unclosed-quote") << u"\"report :folder"_s << u"\"report :folder"_s << -1;
         QTest::newRow("quoted-words") << u"\"annual report\" :folder"_s << u"\"annual report\""_s << -2;
@@ -231,6 +231,25 @@ private slots:
         const auto result = splitFileTypeQuery(query, types, u"folder");
         QCOMPARE(result.words, words);
         QCOMPARE(result.type.value_or(-1), type);
+    }
+
+    void configuredFolderKeyword()
+    {
+        for (const QString& query : {u":fd report"_s, u"report FD:"_s}) {
+            const auto folders = splitFileTypeQuery(query, {}, u"fd");
+            QCOMPARE(folders.type, std::optional<int>(-2));
+            QCOMPARE(folders.words, u"report"_s);
+            const auto disabled = splitFileTypeQuery(query, {}, {});
+            QVERIFY(!disabled.type);
+            QCOMPARE(disabled.words, query);
+        }
+        const auto previous = splitFileTypeQuery(u":folder report"_s, {}, u"fd");
+        QVERIFY(!previous.type);
+        QCOMPARE(previous.words, u":folder report"_s);
+        const FileTypes types {{u"Documents"_s, {u"pdf"_s}, {}, u"fd"_s}};
+        const auto files = splitFileTypeQuery(u":FD report"_s, types, u"folder");
+        QCOMPARE(files.type, std::optional<int>(0));
+        QCOMPARE(files.words, u"report"_s);
     }
 
     // 名称 in the panel's filters (GitHub #457): the three boxes as a condition.

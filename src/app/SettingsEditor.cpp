@@ -2998,7 +2998,7 @@ QString SettingsEditor::setFileTypeKeyword(int index, const QString& text)
     if (!keyword)
         return tr("前缀最多 32 个字符，只能包含文字、数字、下划线和连字符");
     if (!keyword->isEmpty()) {
-        if (index != -1 && (*keyword == m_settings.folderKeyword || *keyword == u"fd"))
+        if (index != -1 && *keyword == m_settings.folderKeyword)
             return tr("这个前缀已用于文件夹");
         for (qsizetype i = 0; i < m_settings.fileTypes.size(); ++i) {
             if (i != index && *keyword == m_settings.fileTypes[i].keyword)
@@ -3167,7 +3167,7 @@ QString SettingsEditor::setQuickFilterKeyword(int index, const QString& text)
     if (!keyword)
         return tr("前缀最多 32 个字符，只能包含文字、数字、下划线和连字符");
     if (!keyword->isEmpty()) {
-        if (*keyword == m_settings.folderKeyword || *keyword == u"fd")
+        if (*keyword == m_settings.folderKeyword)
             return tr("这个前缀已用于文件夹");
         if (std::ranges::any_of(m_settings.fileTypes, [&](const FileType& t) { return t.keyword == *keyword; }))
             return tr("已有类型使用这个前缀");
