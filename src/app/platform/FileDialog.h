@@ -25,12 +25,14 @@ enum class Kind {
     Open, // Windows Vista and later: IFileOpenDialog, GetOpenFileName without a hook
     Save,
     // A folder picker (FOS_PICKFOLDERS), or a window that takes a folder in a
-    // box of its own (core/PathBoxDialog: Inno Setup's picker, Bandizip's,
-    // 7-Zip's and WinRAR's extraction windows).
+    // box of its own (Inno Setup, archive extractors, and Pulse's pickers).
     Folder,
     Legacy, // the Windows XP style, still shown for GetOpenFileName with a hook or template
     Browse, // "浏览文件夹": SHBrowseForFolder's tree (VBA macros, Shell.Application.BrowseForFolder)
 };
+
+// What a result from the dialog search bar should do.
+enum class Destination { Folder, FileName, OpenFile, FileLocation };
 
 // A WPS Office dialog is one once probe() has said so. A window that is none
 // of these but that one of the user's rules names (DialogRules) is the kind
@@ -41,6 +43,10 @@ Kind kind(HWND hwnd);
 // else is known of it, so a file goes in as its whole path (setFileName) and
 // a folder is typed and confirmed there (goTo).
 bool byRule(HWND hwnd);
+
+// Pulse's replacement picker can also be hosted in the calling process.
+// Its address can be changed at the same integrity level.
+bool isPulsePicker(HWND hwnd);
 
 // Tessoa's own Open and Save window, shown in place of Windows' once Tessoa
 // takes them over (its 接管打开 / 另存为窗口, 0.31 and later): a window of
@@ -98,6 +104,10 @@ bool accept(HWND dialog);
 // window takes folder and name in one request, and a window a user's rule
 // drives opens a file by its whole path in its one box. Waits as goTo.
 bool goToFile(HWND dialog, const std::wstring& path, bool open);
+
+// Navigate to the parent without filling or accepting a file name. A native
+// Shell view also highlights the file when it is visible in the current filter.
+bool revealFile(HWND dialog, const std::wstring& path);
 
 // Pressing accept() opens the file: an Open dialog, or one of the Windows XP
 // style (AutoCAD's too) whose button says 打开 / Open, not 保存 / Save.

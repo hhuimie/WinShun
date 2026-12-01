@@ -1399,6 +1399,7 @@ void Settings::load()
     contentIndexPaused = readOrDefault(s, u"Content/IndexPaused"_s, d.contentIndexPaused);
     contentIndexWhenIdle = readOrDefault(s, u"Content/IndexWhenIdle"_s, d.contentIndexWhenIdle);
     contentInLowPriority = readOrDefault(s, u"Content/IncludeSystemFolders"_s, d.contentInLowPriority);
+    contentFolders = readOrDefault(s, u"Content/Folders"_s, d.contentFolders);
     contentDocuments = readOrDefault(s, u"Content/Documents"_s, d.contentDocuments);
 
     clipboard = readOrDefault(s, u"Clipboard/Enabled"_s, d.clipboard);
@@ -1527,7 +1528,10 @@ void Settings::load()
     pluginGalleryHidden = s.value(u"Plugins/GalleryHidden"_s).toStringList();
     pluginGalleryHidden.removeAll(QString());
     pluginGalleryHidden.removeDuplicates();
-    pluginMaxResident = std::clamp(readOrDefault(s, u"Plugins/MaxResident"_s, d.pluginMaxResident), 0, 64);
+    pluginGalleryOrder = readOrDefault(s, u"Plugins/GalleryOrder"_s, d.pluginGalleryOrder).trimmed().toLower();
+    if (pluginGalleryOrder != u"newest" && pluginGalleryOrder != u"updated")
+        pluginGalleryOrder = d.pluginGalleryOrder;
+    pluginMaxResident =std::clamp(readOrDefault(s, u"Plugins/MaxResident"_s, d.pluginMaxResident), 0, 64);
     plugins = readPlugins(s);
     // The former built-in and the old URL sample become one optional plugin.
     // Keep the old section for rollback, but read it only during this migration.
@@ -1801,6 +1805,7 @@ void Settings::writeTo(QSettings& s) const
     s.setValue(u"Content/IndexPaused"_s, contentIndexPaused);
     s.setValue(u"Content/IndexWhenIdle"_s, contentIndexWhenIdle);
     s.setValue(u"Content/IncludeSystemFolders"_s, contentInLowPriority);
+    s.setValue(u"Content/Folders"_s, contentFolders);
     s.setValue(u"Content/Documents"_s, contentDocuments);
     s.setValue(u"Clipboard/Enabled"_s, clipboard);
     s.setValue(u"Clipboard/WinV"_s, clipboardWinV);
@@ -1870,6 +1875,7 @@ void Settings::writeTo(QSettings& s) const
         s.remove(u"Plugins/GalleryHidden"_s);
     else
         s.setValue(u"Plugins/GalleryHidden"_s, pluginGalleryHidden);
+    s.setValue(u"Plugins/GalleryOrder"_s, pluginGalleryOrder);
     s.setValue(u"Plugins/MaxResident"_s, pluginMaxResident);
     auto pluginConfigs = plugins;
     auto web = std::find_if(pluginConfigs.begin(), pluginConfigs.end(), [](const PluginConfig& c) { return c.id == webplugin::kId; });

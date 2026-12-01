@@ -2,7 +2,9 @@
 #include "PinImage.h"
 #include "ClipImage.h"
 #include "ImageOrigin.h"
+#include "platform/ClipboardBorrow.h"
 #include "platform/ClipboardWatcher.h"
+#include "platform/Paster.h"
 
 #include <QClipboard>
 #include <QDir>
@@ -35,29 +37,47 @@ QByteArray unicodeBytes(const QString& text)
     return QByteArray(reinterpret_cast<const char*>(text.utf16()), (text.size() + 1) * sizeof(char16_t));
 }
 
-struct DelayedText {
+struct DelayedClipboardData {
     QByteArray bytes;
+    UINT format = CF_UNICODETEXT;
     int rendered = 0;
     int unexpectedRenders = 0;
+    DWORD renderDelayMs = 0;
+
+    HWND createOwner()
+    {
+        const HINSTANCE instance = ::GetModuleHandleW(nullptr);
+        constexpr auto name = L"WinShun.TestDelayedClipboardData";
+        static const ATOM registered = [instance, name] {
+            WNDCLASSW type {};
+            type.lpfnWndProc = &DelayedClipboardData::windowProc;
+            type.hInstance = instance;
+            type.lpszClassName = name;
+            return ::RegisterClassW(&type);
+        }();
+        return registered ? ::CreateWindowExW(0, name, L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, instance, this) : nullptr;
+    }
 
     static LRESULT CALLBACK windowProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam)
     {
         if (message == WM_NCCREATE)
             ::SetWindowLongPtrW(window, GWLP_USERDATA,
                 reinterpret_cast<LONG_PTR>(reinterpret_cast<CREATESTRUCTW*>(lParam)->lpCreateParams));
-        auto* offer = reinterpret_cast<DelayedText*>(::GetWindowLongPtrW(window, GWLP_USERDATA));
-        if (message == WM_RENDERFORMAT && wParam != CF_UNICODETEXT && offer) {
-            ++offer->unexpectedRenders;
-            return 0;
-        }
-        if (message == WM_RENDERFORMAT && wParam == CF_UNICODETEXT && offer) {
+        auto* offer = reinterpret_cast<DelayedClipboardData*>(::GetWindowLongPtrW(window, GWLP_USERDATA));
+        if (message == WM_RENDERFORMAT && offer) {
+            if (wParam != offer->format) {
+                ++offer->unexpectedRenders;
+                return 0;
+            }
             ++offer->rendered;
+            if (offer->renderDelayMs)
+                ::Sleep(offer->renderDelayMs);
             const HGLOBAL memory = ::GlobalAlloc(GMEM_MOVEABLE, static_cast<SIZE_T>(offer->bytes.size()));
             if (memory) {
                 if (void* data = ::GlobalLock(memory)) {
                     std::memcpy(data, offer->bytes.constData(), static_cast<std::size_t>(offer->bytes.size()));
                     ::GlobalUnlock(memory);
-                    if (::SetClipboardData(CF_UNICODETEXT, memory))
+                    if (::SetClipboardData(offer->format, memory))
                         return 0;
                 }
                 ::GlobalFree(memory);
@@ -78,7 +98,7 @@ class TestPinClipboard : public QObject {
     {
         ClipboardWatcher writer({}, {}); // writing works when history is off
         std::atomic<int> result = -1;
-        writer.write(std::move(data), [&](bool ok) { result = ok ? 1 : 0; });
+        writer.write(std::move(data), [&](auto sequence) { result = sequence ? 1 : 0; });
         QTRY_COMPARE_WITH_TIMEOUT(result.load(), 1, 3000);
     }
 
@@ -98,6 +118,12 @@ class TestPinClipboard : public QObject {
         const auto close = qScopeGuard([] { ::CloseClipboard(); });
         ::EmptyClipboard();
         for (const auto& [format, bytes] : formats) {
+            if (bytes.isNull()) {
+                QVERIFY(owner);
+                ::SetClipboardData(format, nullptr);
+                QVERIFY(::IsClipboardFormatAvailable(format));
+                continue;
+            }
             const HGLOBAL handle = ::GlobalAlloc(GMEM_MOVEABLE, static_cast<SIZE_T>(bytes.size()));
             QVERIFY(handle);
             void* data = ::GlobalLock(handle);
@@ -147,6 +173,49 @@ class TestPinClipboard : public QObject {
 
 private slots:
     void initTestCase() { m_image.fill(QColor(220, 60, 30)); }
+
+    void copyDuringBorrowIsRecordedWhenLeftOnClipboard()
+    {
+        const QString text = u"new user copy during shortcut"_s;
+        ClipboardWatcher watcher({.record = true}, {});
+        QTRY_VERIFY_WITH_TIMEOUT(watcher.listening(), 3000);
+        const int attempts = watcher.diagnosticStatus().value(u"read_attempts"_s).toInt();
+        clipboard_borrow::begin();
+        bool borrowing = true;
+        const auto end = qScopeGuard([&] { if (borrowing) clipboard_borrow::end(0); });
+        writeFormats({{CF_UNICODETEXT, unicodeBytes(text)}});
+        QTRY_VERIFY_WITH_TIMEOUT(watcher.diagnosticStatus().value(u"read_attempts"_s).toInt() > attempts, 3000);
+        clipboard_borrow::end(0); // the borrow left the newer copy alone
+        borrowing = false;
+        QTRY_COMPARE_WITH_TIMEOUT(watcher.diagnosticStatus().value(u"recent_reads"_s).toArray().last()
+                .toObject().value(u"outcome"_s).toString(), u"captured"_s, 1200);
+    }
+
+    void laterCopyCancelsHistoryPaste()
+    {
+        std::promise<std::optional<DWORD>> written;
+        auto sequence = written.get_future();
+        ClipboardWatcher watcher({}, {});
+        watcher.write({.text = u"history A"_s}, [&](auto revision) { written.set_value(revision); });
+        QTRY_VERIFY_WITH_TIMEOUT(sequence.wait_for(0ms) == std::future_status::ready, 3000);
+        const auto expected = sequence.get();
+        QVERIFY(expected);
+        QCOMPARE(*expected, ::GetClipboardSequenceNumber());
+        {
+            QVERIFY(::OpenClipboard(nullptr));
+            const auto close = qScopeGuard([] { ::CloseClipboard(); });
+            QVERIFY(::GetClipboardData(CF_TEXT)); // Windows synthesizes it from Unicode
+        }
+        QCOMPARE(*expected, ::GetClipboardSequenceNumber());
+        writeFormats({{CF_UNICODETEXT, unicodeBytes(u"later copy B"_s)}});
+        QVERIFY(*expected != ::GetClipboardSequenceNumber());
+        const auto send = +[](UINT, LPINPUT, int) -> UINT { return 1; };
+        const auto result = paste::sendPasteKeys(::GetDesktopWindow(), nullptr, send, expected);
+        QCOMPARE(result.error, DWORD{ERROR_REVISION_MISMATCH});
+        QCOMPARE(result.sent, UINT{0});
+        QCOMPARE(result.requested, UINT{0});
+        QCOMPARE(QGuiApplication::clipboard()->text(), u"later copy B"_s);
+    }
 
     void watcherDiagnosticsContainMetadataWithoutPayloads()
     {
@@ -328,18 +397,54 @@ private slots:
         QVERIFY(watcher.diagnosticStatus()[u"recent_reads"_s].toArray().last().toObject()[u"retry"_s].toInt() >= 1);
     }
 
+    void watcherCapturesDelayedUnicodeWithoutExtraRendering_data()
+    {
+        QTest::addColumn<QString>("text");
+        QTest::addColumn<bool>("officeFormats");
+        QTest::addColumn<bool>("wordOwner");
+        QTest::newRow("word-document") << u"Short text from a document with many images"_s << true << true;
+        QTest::newRow("plain") << u"延迟渲染：2026年11月2日"_s << false << false;
+        QTest::newRow("large-document") << QString(64 * 1024 + 1, u'文') << true << false;
+        QTest::newRow("over-one-million") << QString(1024 * 1024 + 1, u'文') << true << false;
+    }
+
     void watcherCapturesDelayedUnicodeWithoutExtraRendering()
     {
-        DelayedText offer {unicodeBytes(u"延迟渲染：2026年11月2日"_s)};
-        const HINSTANCE instance = ::GetModuleHandleW(nullptr);
-        WNDCLASSW type {};
-        type.lpfnWndProc = &DelayedText::windowProc;
-        type.hInstance = instance;
-        type.lpszClassName = L"WinShun.TestDelayedText";
-        QVERIFY(::RegisterClassW(&type));
-        const auto unregister = qScopeGuard([&] { ::UnregisterClassW(type.lpszClassName, instance); });
-        const HWND window = ::CreateWindowExW(0, type.lpszClassName, L"", 0, 0, 0, 0, 0,
-            HWND_MESSAGE, nullptr, instance, &offer);
+        QFETCH(QString, text);
+        QFETCH(bool, officeFormats);
+        QFETCH(bool, wordOwner);
+        if (wordOwner && QFileInfo(QCoreApplication::applicationFilePath()).fileName() != u"WINWORD.EXE") {
+            // The watcher identifies the actual clipboard owner's executable.
+            // Run the same fixture under that name, on this test's private desktop.
+            QTemporaryDir dir;
+            QVERIFY(dir.isValid());
+            const QString word = dir.filePath(u"WINWORD.EXE"_s);
+            const QString reportPath = dir.filePath(u"word-clipboard.txt"_s);
+            QVERIFY(QFile::copy(QCoreApplication::applicationFilePath(), word));
+            QVERIFY(::OpenClipboard(nullptr));
+            const bool emptied = ::EmptyClipboard();
+            ::CloseClipboard();
+            QVERIFY(emptied);
+            STARTUPINFOW startup {sizeof startup};
+            ::GetStartupInfoW(&startup);
+            QVERIFY(startup.lpDesktop);
+            QProcess child;
+            child.setCreateProcessArgumentsModifier([&](QProcess::CreateProcessArguments* args) {
+                args->startupInfo->lpDesktop = startup.lpDesktop;
+            });
+            child.start(word, {u"watcherCapturesDelayedUnicodeWithoutExtraRendering:word-document"_s,
+                u"-o"_s, reportPath + u",txt"_s});
+            QVERIFY2(child.waitForStarted(5000), qPrintable(child.errorString()));
+            QVERIFY2(child.waitForFinished(10000), qPrintable(child.errorString()));
+            QFile report(reportPath);
+            const QByteArray output = report.open(QIODevice::ReadOnly) ? report.readAll() : child.readAllStandardError();
+            QVERIFY2(child.exitStatus() == QProcess::NormalExit && child.exitCode() == 0, output.constData());
+            return;
+        }
+        DelayedClipboardData offer {unicodeBytes(text)};
+        if (!officeFormats)
+            offer.renderDelayMs = 60;
+        const HWND window = offer.createOwner();
         QVERIFY(window);
         const auto destroy = qScopeGuard([window] { ::DestroyWindow(window); });
         std::promise<ClipCapture> promise;
@@ -349,26 +454,101 @@ private slots:
             if (!fulfilled.exchange(true))
                 promise.set_value(std::move(capture));
         }});
-        watcher.setOptions({true, false});
+        watcher.setOptions({true, true});
         QTRY_VERIFY_WITH_TIMEOUT(watcher.listening(), 2000);
-        QVERIFY(::OpenClipboard(window));
-        QVERIFY(::EmptyClipboard());
-        ::SetClipboardData(CF_UNICODETEXT, nullptr);
-        ::SetClipboardData(::RegisterClipboardFormatW(L"PRIVATE_DELAYED_FORMAT_DO_NOT_READ"), nullptr);
-        ::CloseClipboard();
+        {
+            QVERIFY(::OpenClipboard(window));
+            const auto close = qScopeGuard([] { ::CloseClipboard(); });
+            QVERIFY(::EmptyClipboard());
+            ::SetClipboardData(CF_UNICODETEXT, nullptr);
+            if (officeFormats) {
+                for (const auto* name : {L"HTML Format", L"Rich Text Format", L"Object Descriptor", L"Embed Source"}) {
+                    const UINT format = ::RegisterClipboardFormatW(name);
+                    ::SetClipboardData(format, nullptr);
+                    QVERIFY(::IsClipboardFormatAvailable(format));
+                }
+            }
+            ::SetClipboardData(::RegisterClipboardFormatW(L"PRIVATE_DELAYED_FORMAT_DO_NOT_READ"), nullptr);
+        }
         QTRY_VERIFY_WITH_TIMEOUT(captured.wait_for(0ms) == std::future_status::ready, 3000);
-        QCOMPARE(captured.get().text, u"延迟渲染：2026年11月2日"_s);
+        QCOMPARE(captured.get().text, text);
         QCOMPARE(offer.rendered, 1);
         QCOMPARE(offer.unexpectedRenders, 0);
         QTRY_VERIFY_WITH_TIMEOUT(watcher.diagnosticStatus()[u"read_attempts"_s].toInteger() >= 1, 3000);
         const auto event = watcher.diagnosticStatus()[u"recent_reads"_s].toArray().first().toObject();
         QCOMPARE(event[u"outcome"_s].toString(), u"captured"_s);
+        if (!officeFormats) {
+            const auto slow = event[u"slow_reads"_s].toArray();
+            QCOMPARE(slow.size(), 1);
+            const auto entry = slow.first().toObject();
+            QCOMPARE(entry[u"stage"_s].toString(), u"unicode_text"_s);
+            QVERIFY(entry[u"elapsed_us"_s].toInteger() >= 50000);
+            QVERIFY(event[u"lock_elapsed_us"_s].toInteger() >= entry[u"elapsed_us"_s].toInteger());
+        }
         // Windows does not guarantee a sequence change for every rendering.
         // Record the observed values without imposing a discard policy.
         QVERIFY(event[u"sequence_opened"_s].toInteger() > 0);
         QVERIFY(event[u"sequence_after"_s].toInteger() > 0);
         QCOMPARE(event[u"owner_pid_read"_s].toInteger(), ::GetCurrentProcessId());
         QVERIFY(!event[u"foreground_fallback"_s].toBool());
+        if (wordOwner)
+            QCOMPARE(event[u"source_exe"_s].toString().toLower(), u"winword.exe"_s);
+    }
+
+    void watcherKeepsRichTextAtTheHistoryLimit()
+    {
+        const QString text(64 * 1024, u'文');
+        const QByteArray html("<b>bold</b>");
+        const QByteArray rtf("{\\rtf1\\b bold}");
+        std::promise<ClipCapture> promise;
+        auto captured = promise.get_future();
+        ClipboardWatcher watcher({}, {.captured = [&](ClipCapture capture) { promise.set_value(std::move(capture)); }});
+        watcher.setOptions({true, true});
+        QTRY_VERIFY_WITH_TIMEOUT(watcher.listening(), 2000);
+        writeFormats({{CF_UNICODETEXT, unicodeBytes(text)},
+            {::RegisterClipboardFormatW(L"HTML Format"), html + '\0'},
+            {::RegisterClipboardFormatW(L"Rich Text Format"), rtf + '\0'}});
+        QTRY_VERIFY_WITH_TIMEOUT(captured.wait_for(0ms) == std::future_status::ready, 3000);
+        const auto copy = captured.get();
+        QCOMPARE(copy.text, text);
+        QCOMPARE(copy.html, html);
+        QCOMPARE(copy.rtf, rtf);
+    }
+
+    void watcherStopsAtFirstDecodableImage_data()
+    {
+        QTest::addColumn<bool>("validGif");
+        QTest::newRow("animated-gif") << true;
+        QTest::newRow("damaged-gif") << false;
+    }
+
+    void watcherStopsAtFirstDecodableImage()
+    {
+        QFETCH(bool, validGif);
+        QFile fixture(QStringLiteral(WINSHUN_TEST_DATA "/clipboard-animated.gif"));
+        QVERIFY(fixture.open(QIODevice::ReadOnly));
+        const QByteArray gif = fixture.readAll();
+        const QByteArray png = encodeClipImage(m_image).data;
+        DelayedClipboardData offer {validGif ? gif : QByteArray("damaged"), ::RegisterClipboardFormatW(L"GIF")};
+        const HWND window = offer.createOwner();
+        QVERIFY(window);
+        const auto destroy = qScopeGuard([window] { ::DestroyWindow(window); });
+        std::promise<ClipCapture> promise;
+        auto captured = promise.get_future();
+        ClipboardWatcher watcher({}, {.captured = [&](ClipCapture capture) { promise.set_value(std::move(capture)); }});
+        watcher.setOptions({true, true});
+        QTRY_VERIFY_WITH_TIMEOUT(watcher.listening(), 2000);
+
+        writeFormats({{offer.format, {}}, {::RegisterClipboardFormatW(L"PNG"), png}, {CF_DIBV5, {}}}, window);
+        QTRY_VERIFY_WITH_TIMEOUT(watcher.diagnosticStatus()[u"read_attempts"_s].toInt() > 0, 3000);
+        watcher.recordHeldNow();
+        QTRY_VERIFY_WITH_TIMEOUT(captured.wait_for(0ms) == std::future_status::ready, 3000);
+        const ClipCapture copy = captured.get();
+        QCOMPARE(copy.kind, ClipKind::Image);
+        QCOMPARE(copy.imageData, validGif ? gif : png);
+        QCOMPARE(copy.animated, validGif);
+        QCOMPARE(offer.rendered, 1);
+        QCOMPARE(offer.unexpectedRenders, 0);
     }
 
     void bitmapBeforeAnyCapture()

@@ -20,6 +20,10 @@
 #include <QUuid>
 
 #include <windows.h>
+#include <shellapi.h>
+#include <shobjidl.h>
+#include <uiautomation.h>
+#include <wrl/client.h>
 
 #include <chrono>
 #include <cstdio>
@@ -116,6 +120,70 @@ struct PickerFixture {
     }
 };
 
+// Report the native dialog's folder and file name, then the path returned
+// by Save. This separate STA process never writes the resulting file.
+IFileSaveDialog* fixtureDialog;
+QByteArray lastState;
+
+QString itemPath(IShellItem* item)
+{
+    PWSTR name = nullptr;
+    if (!item || FAILED(item->GetDisplayName(SIGDN_FILESYSPATH, &name)))
+        return {};
+    const QString path = QString::fromWCharArray(name);
+    ::CoTaskMemFree(name);
+    return path;
+}
+
+void CALLBACK reportSaveState(HWND, UINT, UINT_PTR, DWORD)
+{
+    Microsoft::WRL::ComPtr<IShellItem> folder;
+    fixtureDialog->GetFolder(&folder);
+    PWSTR name = nullptr;
+    fixtureDialog->GetFileName(&name);
+    const QJsonObject state {{QStringLiteral("folder"), itemPath(folder.Get())}, {QStringLiteral("name"), QString::fromWCharArray(name)}};
+    ::CoTaskMemFree(name);
+    const QByteArray json = QJsonDocument(state).toJson(QJsonDocument::Compact);
+    if (json != lastState) {
+        lastState = json;
+        std::puts(json.constData());
+        std::fflush(stdout);
+    }
+}
+
+int saveFixture(const QStringList& args)
+{
+    if (FAILED(::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED)))
+        return 1;
+    const auto uninit = qScopeGuard([] { ::CoUninitialize(); });
+    Microsoft::WRL::ComPtr<IFileSaveDialog> dialog;
+    Microsoft::WRL::ComPtr<IShellItem> folder;
+    if (FAILED(::CoCreateInstance(CLSID_FileSaveDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog)))
+        || FAILED(::SHCreateItemFromParsingName(reinterpret_cast<LPCWSTR>(args[2].utf16()), nullptr, IID_PPV_ARGS(&folder))))
+        return 2;
+    GUID client {};
+    ::CoCreateGuid(&client);
+    dialog->SetClientGuid(client);
+    const auto clear = qScopeGuard([&] { dialog->ClearClientData(); });
+    FILEOPENDIALOGOPTIONS options {};
+    dialog->GetOptions(&options);
+    dialog->SetOptions((options | FOS_DONTADDTORECENT | FOS_NOCHANGEDIR) & ~FOS_OVERWRITEPROMPT);
+    COMDLG_FILTERSPEC filter {L"Text", L"*.txt"};
+    dialog->SetFileTypes(1, &filter);
+    dialog->SetTitle(reinterpret_cast<LPCWSTR>(args[3].utf16()));
+    dialog->SetFolder(folder.Get());
+    dialog->SetFileName(reinterpret_cast<LPCWSTR>(args[4].utf16()));
+    fixtureDialog = dialog.Get();
+    const UINT_PTR timer = ::SetTimer(nullptr, 0, 80, reportSaveState);
+    const HRESULT result = dialog->Show(nullptr);
+    ::KillTimer(nullptr, timer);
+    Microsoft::WRL::ComPtr<IShellItem> saved;
+    if (SUCCEEDED(result) && SUCCEEDED(dialog->GetResult(&saved)))
+        std::puts(QJsonDocument(QJsonObject {{QStringLiteral("saved"), itemPath(saved.Get())}})
+                      .toJson(QJsonDocument::Compact).constData());
+    return 0;
+}
+
 // Match the production foreground handoff without a key or mouse movement.
 // Windows may otherwise refuse a noninteractive test's SetForegroundWindow.
 void focusFixture(HWND window)
@@ -130,6 +198,217 @@ void focusFixture(HWND window)
 class TestFileDialog : public QObject {
     Q_OBJECT
 private slots:
+    void pulseDialog_data()
+    {
+        QTest::addColumn<QString>("mode");
+        QTest::newRow("open") << QStringLiteral("file");
+        QTest::newRow("save") << QStringLiteral("save");
+    }
+
+    void pulseDialog()
+    {
+        const QString exe = qEnvironmentVariable("WINSHUN_TEST_PULSE_EXE");
+        if (exe.isEmpty())
+            QSKIP("Set WINSHUN_TEST_PULSE_EXE to a Pulse executable with --picker-live");
+        QFETCH(QString, mode);
+        QTemporaryDir fixture;
+        QVERIFY(fixture.isValid());
+        const QString start = QDir::toNativeSeparators(fixture.filePath(QStringLiteral("原始目录")));
+        const QString target = QDir::toNativeSeparators(fixture.filePath(QStringLiteral("目标 文件夹.txt")));
+        const QString draft = mode == QStringLiteral("save") ? QStringLiteral("保留这个文件名.txt") : QString();
+        QVERIFY(QDir().mkdir(start));
+        QVERIFY(QDir().mkdir(target));
+
+        auto env = QProcessEnvironment::systemEnvironment();
+        for (const QString& key : {QStringLiteral("LOCALAPPDATA"), QStringLiteral("APPDATA"),
+                 QStringLiteral("PULSE_TEST_DATA_DIR"), QStringLiteral("TEMP"), QStringLiteral("TMP")})
+            env.insert(key, QDir::toNativeSeparators(fixture.path()));
+        QProcess pulse;
+        pulse.setWorkingDirectory(QFileInfo(exe).absolutePath());
+        pulse.setProcessEnvironment(env);
+        pulse.start(exe, {QStringLiteral("--picker-live"), mode, QStringLiteral("--init"), start,
+                             QStringLiteral("--filename"), draft, QStringLiteral("--out"), fixture.filePath(QStringLiteral("result.txt"))});
+        QVERIFY(pulse.waitForStarted());
+        const auto cleanup = qScopeGuard([&] {
+            pulse.kill();
+            pulse.waitForFinished();
+        });
+        struct Picker {
+            DWORD pid;
+            HWND window = nullptr;
+        } picker {static_cast<DWORD>(pulse.processId())};
+        const auto findPicker = [&] {
+            ::EnumWindows([](HWND window, LPARAM context) -> BOOL {
+                auto& result = *reinterpret_cast<Picker*>(context);
+                DWORD pid = 0;
+                ::GetWindowThreadProcessId(window, &pid);
+                wchar_t name[64] {};
+                if (pid == result.pid && ::IsWindowVisible(window) && ::GetClassNameW(window, name, std::size(name))
+                    && std::wstring_view(name) == L"PulseFolderPickerWindow") {
+                    result.window = window;
+                    return FALSE;
+                }
+                return TRUE;
+            }, reinterpret_cast<LPARAM>(&picker));
+            return picker.window != nullptr;
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(findPicker(), 5000);
+        const HWND dialog = picker.window;
+        const HWND address = ::GetDlgItem(dialog, 101);
+        const HWND name = ::GetDlgItem(dialog, 102);
+        const auto text = [](HWND edit) {
+            wchar_t value[512] {};
+            DWORD_PTR copied = 0;
+            if (!::SendMessageTimeoutW(edit, WM_GETTEXT, std::size(value), reinterpret_cast<LPARAM>(value),
+                    SMTO_ABORTIFHUNG, 500, &copied))
+                return QString();
+            return QString::fromWCharArray(value, static_cast<qsizetype>(copied));
+        };
+        // The surface appears before its first layout and initial directory are ready.
+        QTRY_VERIFY(::IsWindowVisible(name));
+        focusFixture(dialog);
+        QTRY_COMPARE(::GetForegroundWindow(), dialog);
+        QCOMPARE(text(name), draft);
+        QCOMPARE(fd::kind(dialog), Kind::Folder);
+        QVERIFY(!fd::goTo(dialog, fixture.filePath(QStringLiteral("missing")).toStdWString()));
+        QVERIFY(!::IsWindowVisible(address));
+        QVERIFY(fd::goTo(dialog, target.toStdWString()));
+        QVERIFY(!fd::opensFiles(dialog, fd::kind(dialog)));
+        QVERIFY(!fd::setFileName(dialog, L"other.txt"));
+        QVERIFY(!fd::accept(dialog));
+        QTest::qWait(500); // Pulse validates typed paths asynchronously
+        QVERIFY(::IsWindowVisible(dialog));
+        QVERIFY(!::IsWindowVisible(address));
+        QCOMPARE(text(name), draft);
+        QVERIFY(::PostMessageW(dialog, WM_KEYDOWN, VK_F4, 1));
+        QTRY_VERIFY(::IsWindowVisible(address));
+        QCOMPARE(QDir::cleanPath(QDir::fromNativeSeparators(text(address))),
+            QDir::cleanPath(QDir::fromNativeSeparators(target)));
+        QVERIFY(::PostMessageW(dialog, WM_CLOSE, 0, 0));
+        QVERIFY(pulse.waitForFinished(3000));
+    }
+
+    void revealInSaveDialog_data()
+    {
+        QTest::addColumn<QString>("draft");
+        QTest::addColumn<bool>("sameFolder");
+        QTest::addColumn<bool>("visible");
+        QTest::newRow("another folder") << QStringLiteral("我的 新文件.txt") << false << true;
+        QTest::newRow("already there") << QStringLiteral("my draft.txt") << true << true;
+        QTest::newRow("empty field") << QString() << false << true;
+        QTest::newRow("file type filtered") << QStringLiteral("keep.txt") << false << false;
+        QTest::newRow("filtered shortcut with a visible namesake") << QStringLiteral("稿件.txt") << true << false;
+    }
+
+    void revealInSaveDialog()
+    {
+        QFETCH(QString, draft);
+        QFETCH(bool, sameFolder);
+        QFETCH(bool, visible);
+        QTemporaryDir fixture;
+        QVERIFY(fixture.isValid());
+        const QString target = QDir::toNativeSeparators(fixture.filePath(QStringLiteral("目标 文件夹")));
+        QVERIFY(QDir().mkdir(target));
+        const QString leaf = visible ? QStringLiteral("定位参照.txt")
+            : sameFolder ? QStringLiteral("定位参照.txt.lnk") : QStringLiteral("定位参照.bin");
+        if (!visible && sameFolder) {
+            QFile namesake(QDir(target).filePath(QStringLiteral("定位参照.txt")));
+            QVERIFY(namesake.open(QIODevice::WriteOnly));
+        }
+        const QString file = QDir::toNativeSeparators(QDir(target).filePath(leaf));
+        { QFile f(file); QVERIFY(f.open(QIODevice::WriteOnly)); }
+        if (sameFolder && visible) { // the requested row starts outside the visible part of the Shell list
+            for (int i = 0; i < 90; ++i) {
+                QFile sibling(QDir(target).filePath(QStringLiteral("000-%1.txt").arg(i)));
+                QVERIFY(sibling.open(QIODevice::WriteOnly));
+            }
+        }
+        const QString title = QUuid::createUuid().toString();
+        QProcess child;
+        child.start(QCoreApplication::applicationFilePath(), {QStringLiteral("--keep-name-fixture"),
+            sameFolder ? target : QDir::toNativeSeparators(fixture.path()), title, draft});
+        QVERIFY(child.waitForStarted());
+        HWND window = nullptr;
+        const auto stop = qScopeGuard([&] {
+            if (child.state() == QProcess::NotRunning)
+                return;
+            DWORD owner = 0;
+            if (window && ::GetWindowThreadProcessId(window, &owner) && owner == DWORD(child.processId()))
+                ::PostMessageW(window, WM_CLOSE, 0, 0);
+            if (!child.waitForFinished(2000)) {
+                child.kill();
+                child.waitForFinished();
+            }
+        });
+        QTRY_VERIFY_WITH_TIMEOUT((window = ::FindWindowW(L"#32770", reinterpret_cast<LPCWSTR>(title.utf16()))) != nullptr, 6000);
+        DWORD pid = 0;
+        ::GetWindowThreadProcessId(window, &pid);
+        QCOMPARE(pid, DWORD(child.processId()));
+        focusFixture(window);
+        QVERIFY(fd::waitForFront(window));
+        QVERIFY(fd::waitForLocation(window));
+        QJsonObject state;
+        const auto read = [&] {
+            while (child.canReadLine())
+                state = QJsonDocument::fromJson(child.readLine()).object();
+            return state;
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(read().contains(QStringLiteral("name"))
+            && state.value(QStringLiteral("name")).toString() == draft, 3000);
+        const HRESULT com = ::CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        const auto uninit = qScopeGuard([&] { if (SUCCEEDED(com)) ::CoUninitialize(); });
+        QVERIFY(fd::revealFile(window, file.toStdWString()));
+        QTRY_COMPARE_WITH_TIMEOUT(read().value(QStringLiteral("folder")).toString(), target, 3000);
+        const auto marker = [] { return ::FindWindowW(L"WinShun.DialogFileHighlight", nullptr); };
+        if (visible) {
+            QTRY_VERIFY_WITH_TIMEOUT(marker() != nullptr, 1500);
+            RECT bounds {};
+            QVERIFY(::GetWindowRect(marker(), &bounds));
+            QVERIFY(::GetWindowLongPtrW(marker(), GWL_EXSTYLE) & WS_EX_TRANSPARENT);
+            QCOMPARE(::GetForegroundWindow(), window);
+            // Ask the Shell which UI item is underneath the frame, independently
+            // of the name lookup used by revealFile().
+            Microsoft::WRL::ComPtr<IUIAutomation> uia;
+            QVERIFY(SUCCEEDED(::CoCreateInstance(__uuidof(CUIAutomation), nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&uia))));
+            Microsoft::WRL::ComPtr<IUIAutomationElement> element;
+            const POINT at {bounds.left + 8, (bounds.top + bounds.bottom) / 2};
+            QVERIFY(SUCCEEDED(uia->ElementFromPoint(at, &element)));
+            Microsoft::WRL::ComPtr<IUIAutomationTreeWalker> walker;
+            QVERIFY(SUCCEEDED(uia->get_ControlViewWalker(&walker)));
+            QString highlighted;
+            while (element) {
+                CONTROLTYPEID type = 0;
+                element->get_CurrentControlType(&type);
+                if (type == UIA_ListItemControlTypeId) {
+                    BSTR name = nullptr;
+                    element->get_CurrentName(&name);
+                    highlighted = QString::fromWCharArray(name);
+                    ::SysFreeString(name);
+                    break;
+                }
+                Microsoft::WRL::ComPtr<IUIAutomationElement> parent;
+                walker->GetParentElement(element.Get(), &parent);
+                element = std::move(parent);
+            }
+            SHFILEINFOW info {};
+            QVERIFY(::SHGetFileInfoW(reinterpret_cast<LPCWSTR>(file.utf16()), 0, &info, sizeof(info), SHGFI_DISPLAYNAME));
+            QCOMPARE(highlighted, QString::fromWCharArray(info.szDisplayName));
+        } else {
+            QTest::qWait(150);
+            QVERIFY(!marker());
+        }
+        QCOMPARE(read().value(QStringLiteral("name")).toString(), draft);
+        QVERIFY(::IsWindowVisible(window));
+        QTRY_VERIFY_WITH_TIMEOUT(!marker(), 2200);
+        if (!draft.isEmpty()) {
+            // Now the test user clicks Save. The dialog returns a path without creating it.
+            QVERIFY(::PostMessageW(window, WM_COMMAND, MAKEWPARAM(IDOK, BN_CLICKED),
+                reinterpret_cast<LPARAM>(::GetDlgItem(window, IDOK))));
+            QVERIFY(child.waitForFinished(5000));
+            QCOMPARE(read().value(QStringLiteral("saved")).toString(), QDir::toNativeSeparators(QDir(target).filePath(draft)));
+        }
+    }
+
     // Explicit opt-in: only an independently started factory-settings fixture,
     // never an existing Blender instance or its possibly unsaved scene.
     void realBlenderFileView()
@@ -652,6 +931,8 @@ int main(int argc, char** argv)
     if (argc == 3 && std::string_view(argv[1]) == "--tessoa-picker-fixture")
         return pickerFixture(argv[2]);
     QCoreApplication app(argc, argv);
+    if (argc == 5 && std::string_view(argv[1]) == "--keep-name-fixture")
+        return saveFixture(app.arguments());
     TestFileDialog test;
     return QTest::qExec(&test, argc, argv);
 }

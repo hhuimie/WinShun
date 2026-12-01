@@ -2294,6 +2294,10 @@
 <context>
     <name>ContentPaneView</name>
     <message>
+        <source>关闭预览</source>
+        <translation>Close preview</translation>
+    </message>
+    <message>
         <source>本次内容搜索</source>
         <translation>This content search</translation>
     </message>
@@ -2909,12 +2913,20 @@
         <translation>Apps</translation>
     </message>
     <message>
-        <source>系统设置</source>
-        <translation>System settings</translation>
+        <source>系统位置</source>
+        <translation>System locations</translation>
     </message>
     <message>
         <source>全部类型</source>
         <translation>All types</translation>
+    </message>
+    <message>
+        <source>添加系统位置</source>
+        <translation>Add system location</translation>
+    </message>
+    <message>
+        <source>%1（已收藏）</source>
+        <translation>%1 (already added)</translation>
     </message>
     <message>
         <source>、</source>
@@ -3701,8 +3713,8 @@
         <translation>Press Tab to go back to searching names</translation>
     </message>
     <message>
-        <source>按 Shift+Tab 改搜文件名，Esc 清空关键字后面的文字</source>
-        <translation>Press Shift+Tab to search names instead, Esc to clear the words after the keyword</translation>
+        <source>按 Shift+Tab %1，Esc 清空关键字后面的文字</source>
+        <translation>Shift+Tab: %1; Esc clears the words after the keyword</translation>
     </message>
     <message>
         <source>文件名、%1的内容里都没有</source>
@@ -4758,6 +4770,10 @@ Installing first renames it to %2, left beside the plugin; no file is deleted.</
 <context>
     <name>PluginGalleryEntry</name>
     <message>
+        <source>约 %1（按插件包的下载次数估算）</source>
+        <translation>About %1 (estimated from package downloads)</translation>
+    </message>
+    <message>
         <source>说明</source>
         <translation>Readme</translation>
     </message>
@@ -4892,6 +4908,34 @@ Installing first renames it to %2, left beside the plugin; no file is deleted.</
 </context>
 <context>
     <name>PluginGallerySection</name>
+    <message>
+        <source>安装最多</source>
+        <translation>Most installed</translation>
+    </message>
+    <message>
+        <source>最新上架</source>
+        <translation>Newest</translation>
+    </message>
+    <message>
+        <source>最近更新</source>
+        <translation>Recently updated</translation>
+    </message>
+    <message>
+        <source>排序</source>
+        <translation>Sort</translation>
+    </message>
+    <message>
+        <source>分类</source>
+        <translation>Categories</translation>
+    </message>
+    <message>
+        <source>全部</source>
+        <translation>All</translation>
+    </message>
+    <message>
+        <source>这一类的插件都标了不感兴趣</source>
+        <translation>Every plugin of this kind is marked Not interested</translation>
+    </message>
     <message>
         <source>%1，筛选后显示 %2 个</source>
         <translation>%1, %2 shown by the filter</translation>
@@ -5922,6 +5966,34 @@ Send suggestions and problems on our website</translation>
 </context>
 <context>
     <name>SearchBar</name>
+    <message>
+        <source>收藏夹</source>
+        <translation>Favorites</translation>
+    </message>
+    <message>
+        <source>在文件夹中搜索…</source>
+        <translation>Search in folder…</translation>
+    </message>
+    <message>
+        <source>清除文件夹范围</source>
+        <translation>Clear folder filter</translation>
+    </message>
+    <message>
+        <source>剪切</source>
+        <translation>Cut</translation>
+    </message>
+    <message>
+        <source>复制</source>
+        <translation>Copy</translation>
+    </message>
+    <message>
+        <source>粘贴</source>
+        <translation>Paste</translation>
+    </message>
+    <message>
+        <source>全选</source>
+        <translation>Select All</translation>
+    </message>
     <message>
         <source>模糊匹配</source>
         <translation>Fuzzy matching</translation>
@@ -10297,6 +10369,22 @@ Double-click grip: expand/collapse search panel</translation>
         <translation>Full-text search and content indexing</translation>
     </message>
     <message>
+        <source>本地内容搜索范围</source>
+        <translation>Local content search scope</translation>
+    </message>
+    <message>
+        <source>目录;文件夹;全文;索引范围;folders</source>
+        <translation>directories;folders;full text;index scope</translation>
+    </message>
+    <message>
+        <source>添加文件夹后，只在列出的本地文件夹及其子文件夹中搜索正文和建立内容索引。留空时，沿用文件名搜索的本地范围</source>
+        <translation>Search and index file contents only in the listed local folders and their subfolders. Leave empty to use the local file name search scope.</translation>
+    </message>
+    <message>
+        <source>移除 %1</source>
+        <translation>Remove %1</translation>
+    </message>
+    <message>
         <source>单文件读取上限</source>
         <translation>Single file size limit</translation>
     </message>
@@ -10645,8 +10733,8 @@ Double-click grip: expand/collapse search panel</translation>
         <translation>Apps</translation>
     </message>
     <message>
-        <source>系统设置</source>
-        <translation>System settings</translation>
+        <source>系统位置</source>
+        <translation>System locations</translation>
     </message>
     <message>
         <source>收藏夹显示方式</source>
@@ -11709,12 +11797,56 @@ Double-click grip: expand/collapse search panel</translation>
         <translation>Programs and aliases</translation>
     </message>
     <message>
-        <source>别名;改名;名字;中文名;隐藏;不显示;alias;rename;hide</source>
-        <translation>alias;rename;name;display name;hide;don&apos;t show;别名;改名;隐藏</translation>
+        <source>别名;改名;名字;中文名;隐藏;忽略;不显示;排序;alias;rename;hide;ignore;sort</source>
+        <translation>alias;rename;name;display name;hide;ignore;don&apos;t show;sort;order;别名;改名;隐藏;忽略;排序</translation>
     </message>
     <message>
-        <source>给软件起个好记的名字，原来的名字照样搜得到；便携软件里不想看到的可以隐藏。在搜索结果里右键软件选“设置别名”（或按 F2）也一样</source>
-        <translation>Give a program a name that is easy to remember; its original name still finds it. Portable programs you do not want to see can be hidden. Set alias on an app&apos;s right-click menu in the results (or F2) does the same</translation>
+        <source>设置别名后，原名仍可搜索。在搜索结果中右键应用或按 F2 也能设置别名。</source>
+        <translation>You can still search by the original name. To set an alias from the search results, right-click an app or press F2.</translation>
+    </message>
+    <message>
+        <source>未隐藏（%1）</source>
+        <translation>Not hidden (%1)</translation>
+    </message>
+    <message>
+        <source>已隐藏（%1）</source>
+        <translation>Hidden (%1)</translation>
+    </message>
+    <message>
+        <source>没有已隐藏的应用</source>
+        <translation>No hidden apps</translation>
+    </message>
+    <message>
+        <source>按名称、别名或路径筛选</source>
+        <translation>Filter by name, alias or path</translation>
+    </message>
+    <message>
+        <source>原名升序</source>
+        <translation>Original name A–Z</translation>
+    </message>
+    <message>
+        <source>原名降序</source>
+        <translation>Original name Z–A</translation>
+    </message>
+    <message>
+        <source>显示名称升序</source>
+        <translation>Display name A–Z</translation>
+    </message>
+    <message>
+        <source>显示名称降序</source>
+        <translation>Display name Z–A</translation>
+    </message>
+    <message>
+        <source>应用排序</source>
+        <translation>Sort apps</translation>
+    </message>
+    <message>
+        <source>当前列表没有匹配的应用</source>
+        <translation>No matching apps in this list</translation>
+    </message>
+    <message>
+        <source>应用都在“已隐藏”列表中</source>
+        <translation>All apps are in the Hidden list</translation>
     </message>
     <message>
         <source>添加文件夹后，找到的软件列在这里；设置了别名的软件也在这里</source>
@@ -11723,10 +11855,6 @@ Double-click grip: expand/collapse search panel</translation>
     <message>
         <source>找不到了</source>
         <translation>Not found</translation>
-    </message>
-    <message>
-        <source>已隐藏</source>
-        <translation>Hidden</translation>
     </message>
     <message>
         <source>原名 %1</source>
@@ -11741,8 +11869,8 @@ Double-click grip: expand/collapse search panel</translation>
         <translation>Alias</translation>
     </message>
     <message>
-        <source>还原</source>
-        <translation>Restore</translation>
+        <source>清除别名</source>
+        <translation>Clear alias</translation>
     </message>
     <message>
         <source>用回原来的名字</source>
@@ -11753,8 +11881,8 @@ Double-click grip: expand/collapse search panel</translation>
         <translation>Rename</translation>
     </message>
     <message>
-        <source>显示</source>
-        <translation>Show</translation>
+        <source>恢复显示</source>
+        <translation>Show again</translation>
     </message>
     <message>
         <source>隐藏</source>
@@ -13775,6 +13903,10 @@ Double-click grip: expand/collapse search panel</translation>
         <translation>Copied. Automatic paste failed; press Ctrl+V to paste.</translation>
     </message>
     <message>
+        <source>剪贴板已有新内容，已取消自动粘贴</source>
+        <translation>The clipboard has new content. Automatic paste was cancelled.</translation>
+    </message>
+    <message>
         <source>这一条还没有内容，可以先复制内容，或打开剪贴板面板查看</source>
         <translation>This slot is empty. Copy something first, or open clipboard history to check.</translation>
     </message>
@@ -14191,6 +14323,10 @@ Content index: %5</translation>
         <translation>Go there</translation>
     </message>
     <message>
+        <source>转到所在文件夹（保留文件名）</source>
+        <translation>Go to folder (keep file name)</translation>
+    </message>
+    <message>
         <source>打开</source>
         <translation>Open</translation>
     </message>
@@ -14410,6 +14546,14 @@ Content index: %5</translation>
 </context>
 <context>
     <name>ws::FavoritesSettings</name>
+    <message>
+        <source>此电脑</source>
+        <translation>This PC</translation>
+    </message>
+    <message>
+        <source>回收站</source>
+        <translation>Recycle Bin</translation>
+    </message>
     <message>
         <source>图标读不了，请重新选择或恢复自动提取</source>
         <translation>Cannot read this icon. Choose another or use automatic extraction.</translation>
@@ -15080,6 +15224,14 @@ Content index: %5</translation>
 <context>
     <name>ws::Launcher</name>
     <message>
+        <source>这一项暂不可用，请稍后重试</source>
+        <translation>This item is temporarily unavailable. Try again later.</translation>
+    </message>
+    <message>
+        <source>请在搜索框中搜索“%1”并二次确认执行</source>
+        <translation>Search for “%1” and confirm twice to run it.</translation>
+    </message>
+    <message>
         <source>亿</source>
         <comment>count unit: 10^8, or M (10^6) in English</comment>
         <translation>M</translation>
@@ -15690,6 +15842,14 @@ Content index: %5</translation>
     <message>
         <source>改搜文件名</source>
         <translation>Search names</translation>
+    </message>
+    <message>
+        <source>改搜文件里的文字</source>
+        <translation>Search file contents</translation>
+    </message>
+    <message>
+        <source>改搜应用</source>
+        <translation>Search apps</translation>
     </message>
     <message>
         <source>打开位置</source>
@@ -16734,6 +16894,49 @@ Content index: %5</translation>
 </context>
 <context>
     <name>ws::PluginGallery</name>
+    <message numerus="yes">
+        <source>%Ln 次安装</source>
+        <translation>
+            <numerusform>%Ln install</numerusform>
+            <numerusform>%Ln installs</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>截图与图片</source>
+        <translation>Images</translation>
+    </message>
+    <message>
+        <source>翻译与 AI</source>
+        <translation>Translate &amp; AI</translation>
+    </message>
+    <message>
+        <source>搜索</source>
+        <translation>Search</translation>
+    </message>
+    <message>
+        <source>文件</source>
+        <translation>Files</translation>
+    </message>
+    <message>
+        <source>窗口与鼠标</source>
+        <translation>Windows &amp; mouse</translation>
+    </message>
+    <message>
+        <source>系统</source>
+        <translation>System</translation>
+    </message>
+    <message>
+        <source>开发</source>
+        <translation>Developer</translation>
+    </message>
+    <message>
+        <source>效率</source>
+        <translation>Productivity</translation>
+    </message>
+    <message>
+        <source>其他</source>
+        <translation>Other</translation>
+    </message>
     <message>
         <source>说明和插件列表对不上，已经在刷新列表，稍后再点一次。</source>
         <translation>The readme does not match the plugin list. The list is being refreshed; try again in a moment.</translation>
@@ -18416,6 +18619,14 @@ Content index: %5</translation>
         <translation>Added already</translation>
     </message>
     <message>
+        <source>选择内容搜索文件夹</source>
+        <translation>Choose a folder for content search</translation>
+    </message>
+    <message>
+        <source>请选择本地文件夹。网络共享可在「网络与 WSL」中设置。</source>
+        <translation>Choose a local folder. Configure network shares under Network &amp; WSL.</translation>
+    </message>
+    <message>
         <source>它在已添加的 %1 里面，已经能搜到</source>
         <translation>It is inside %1, which is searched already</translation>
     </message>
@@ -19351,8 +19562,8 @@ Content index: %5</translation>
         <translation>The formula recognition model is in use. Close the formula recognition window and try again.</translation>
     </message>
     <message>
-        <source>无法完成公式识别模型的安装。</source>
-        <translation>Could not finish installing the formula recognition model.</translation>
+        <source>无法完成公式识别模型的安装（Windows 错误 %1）。</source>
+        <translation>Could not install the formula recognition model (Windows error %1).</translation>
     </message>
 </context>
 <context>
@@ -19398,12 +19609,20 @@ Content index: %5</translation>
         <translation>Another window is installing enhanced recognition. It will be available when that finishes.</translation>
     </message>
     <message>
-        <source>增强识别文件正在使用，请关闭识别窗口后重试。</source>
-        <translation>Recognition files are in use. Close the recognition window and try again.</translation>
+        <source>无法移走原来的增强识别文件（Windows 错误 %1）。请关闭识别窗口或检查组件目录的权限后重试。</source>
+        <translation>Could not move the existing recognition files (Windows error %1). Close the recognition window or check permissions for the components folder, then try again.</translation>
     </message>
     <message>
-        <source>无法完成增强识别安装，原来的文件已保留。</source>
-        <translation>Installation could not finish. Your existing recognition files have been kept.</translation>
+        <source>无法恢复原来的增强识别文件，备份仍在组件目录的 %1 中。</source>
+        <translation>Could not restore the recognition files. The backup is still in %1 inside the components folder.</translation>
+    </message>
+    <message>
+        <source>无法完成增强识别安装（Windows 错误 %1），请稍后重试。</source>
+        <translation>Could not install enhanced recognition (Windows error %1). Try again later.</translation>
+    </message>
+    <message>
+        <source>无法完成增强识别安装（Windows 错误 %1），原来的文件已恢复。</source>
+        <translation>Could not install enhanced recognition (Windows error %1). The previous files have been restored.</translation>
     </message>
     <message>
         <source>高精度模型未通过校验，请重新下载。</source>

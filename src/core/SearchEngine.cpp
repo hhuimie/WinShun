@@ -1,4 +1,5 @@
 #include "SearchEngine.h"
+#include "UnderFolder.h"
 #include "ResultColumns.h"
 #include "Wsl.h"
 
@@ -616,52 +617,6 @@ SearchResult fromDisk(const QString& path, const RecentOnDisk::Item& item)
 // recent items are taken in rounds, the paths of a round looked up together.
 using RecentItem = std::variant<SearchResult, QString>;
 
-// Whether entries lie under given folders, cached by parent folder (files next
-// to each other share it).
-class UnderFolder {
-public:
-    UnderFolder(const FileIndex& index, EntryId folder)
-        : m_index(index)
-    {
-        if (folder != kNoEntry)
-            m_folders.push_back(folder);
-        m_cache.fill({kNoEntry, false});
-    }
-    UnderFolder(const FileIndex& index, const std::vector<std::wstring>& folders)
-        : UnderFolder(index, kNoEntry)
-    {
-        for (const std::wstring& path : folders) {
-            const EntryId id = index.findPath(path);
-            if (id != kNoEntry)
-                m_folders.push_back(id);
-        }
-    }
-    bool contains(EntryId id) const { return std::ranges::find(m_folders, id) != m_folders.end(); }
-    bool operator()(EntryId id)
-    {
-        const EntryId parent = m_index.scan(id).parent;
-        if (m_folders.empty() || parent == kNoEntry)
-            return false;
-        Slot& slot = m_cache[parent & (m_cache.size() - 1)];
-        if (slot.parent != parent) {
-            bool under = false;
-            for (EntryId cur = parent; cur != kNoEntry && !under; cur = m_index.scan(cur).parent)
-                under = contains(cur);
-            slot = {parent, under};
-        }
-        return slot.under;
-    }
-
-private:
-    struct Slot {
-        EntryId parent;
-        bool under;
-    };
-    const FileIndex& m_index;
-    std::vector<EntryId> m_folders;
-    std::array<Slot, 4096> m_cache {};
-};
-
 // The folders a content search looks in (ContentScope), and of those the
 // system, program and tool folders, named all the same (their files are read).
 struct ScopeFolders {
@@ -1183,35 +1138,11 @@ SearchResults favoriteRows(const QList<const Favorite*>& favorites, const AppLis
     std::vector<std::size_t> asked;
     for (std::size_t i = 0; i < rows.size(); ++i) {
         const Favorite& f = *favorites[static_cast<qsizetype>(i)];
-        SearchResult r;
-        if (f.kind == Favorite::Kind::Command) {
-            r.path = f.path;
-            r.app = AppKind::Tool;
-            r.target = f.command;
-            r.workingDirectory = f.workingDirectory;
-            r.silent = f.silent;
-            r.runAsAdmin = f.runAsAdmin;
-            r.icon = f.icon;
-            r.words = commandWords(f, typed);
-        } else if (f.kind == Favorite::Kind::Plugin) {
-            r = pluginFavoriteRow(f);
-        } else if (f.kind == Favorite::Kind::App) {
-            if (const AppInfo* app = findApp(apps, f.path))
-                r = fromApp(*app, false);
-            else if (apps.empty())
-                continue;
-            else
-                r = {.path = f.path, .missing = true, .app = AppKind::Desktop};
-        } else if (f.kind == Favorite::Kind::Place) {
-            if (const PlaceInfo* place = findPlace(places, f.path))
-                r = fromPlace(*place, false);
-            else if (!windowsPlacesRead(places)) // not read yet (Win顺's own are there at once)
-                continue;
-            else
-                r = {.path = f.path, .missing = true, .app = AppKind::Tool};
-        } else {
-            r.path = f.path;
-            r.isDir = f.kind == Favorite::Kind::Folder;
+        SearchResult r = favoriteResult(f, &apps, &places, typed);
+        if (r.missing && ((f.kind == Favorite::Kind::App && apps.empty())
+            || (f.kind == Favorite::Kind::Place && !windowsPlacesRead(places))))
+            continue; // its catalog has not been read yet
+        if (f.isFileOrFolder()) {
             if (index && r.path.startsWith(u"\\\\") && index->shares().offline(r.path.toStdWString())) {
                 r.offline = true;
             } else {
@@ -1219,8 +1150,6 @@ SearchResults favoriteRows(const QList<const Favorite*>& favorites, const AppLis
                 asked.push_back(i);
             }
         }
-        r.name = f.name;
-        markFavorite(r, f);
         rows[i] = std::move(r);
     }
     std::vector<bool> known;
@@ -1390,6 +1319,46 @@ void promoteFavorites(SearchResults& results, qint64& total, const SearchEngine:
 SearchResult appResult(const AppInfo& app, bool recent, int otherName)
 {
     return fromApp(app, recent, otherName);
+}
+
+SearchResult favoriteResult(const Favorite& f, const AppList* apps, const PlaceList* places, QStringView typed)
+{
+    SearchResult r;
+    switch (f.kind) {
+    case Favorite::Kind::Folder:
+    case Favorite::Kind::File:
+        r.path = f.path;
+        r.isDir = f.kind == Favorite::Kind::Folder;
+        break;
+    case Favorite::Kind::Command:
+        r.path = f.path;
+        r.app = AppKind::Tool;
+        r.target = f.command;
+        r.workingDirectory = f.workingDirectory;
+        r.silent = f.silent;
+        r.runAsAdmin = f.runAsAdmin;
+        r.icon = f.icon;
+        r.words = commandWords(f, typed);
+        break;
+    case Favorite::Kind::Plugin:
+        r = pluginFavoriteRow(f);
+        break;
+    case Favorite::Kind::App:
+        if (const AppInfo* app = apps ? findApp(*apps, f.path) : nullptr)
+            r = fromApp(*app, false);
+        else
+            r = {.path = f.path, .missing = true, .app = AppKind::Desktop};
+        break;
+    case Favorite::Kind::Place:
+        if (const PlaceInfo* place = places ? findPlace(*places, f.path) : nullptr)
+            r = fromPlace(*place, false);
+        else
+            r = {.path = f.path, .missing = true, .app = AppKind::Tool};
+        break;
+    }
+    r.name = f.name;
+    markFavorite(r, f);
+    return r;
 }
 
 bool rankedBefore(const SearchResult& a, const SearchResult& b, RankBy by) noexcept
@@ -2407,7 +2376,15 @@ void SearchEngine::runNameSearch(const Job& job)
                 continue;
             if (std::any_of(rows.cbegin(), rows.cend(), [&](const SearchResult& r) { return r.path == path; }))
                 continue;
-            rows.push_back(fromPlace(*place, false));
+            // Keep the favorite's name and actions when it also serves as a status row.
+            const auto existing = std::ranges::find(results, path, &SearchResult::path);
+            if (existing != results.end()) {
+                rows.push_back(std::move(*existing));
+                results.erase(existing);
+                --total;
+            } else {
+                rows.push_back(fromPlace(*place, false));
+            }
             rows.back().statusRow = true;
         }
         total += rows.size();
@@ -2941,14 +2918,20 @@ void SearchEngine::runContentSearch(const Job& job)
         return inProfile(id) ? 0 : 1;
     };
     const auto personalFolders = win32::userFolders();
+    const auto localFolders = m_index->contentIndexer()->options().localFolders;
     if (set == ContentSet::Given) {
         // The files asked for, as they are now; none as the content index
         // knows it (as too large, or as it was when it fit the limit).
         const auto lock = index->readLock();
         UnderFolder inProfile(*index, personalFolders);
+        std::optional<UnderFolder> localScope;
+        if (!localFolders.empty())
+            localScope.emplace(*index, localFolders);
         for (const QString& file : request.contentOnly) {
             const EntryId id = index->findPath(file.toStdWString());
             if (id == kNoEntry || index->scan(id).isDeleted())
+                continue;
+            if (localScope && !(index->scan(id).flags & EntryFlag::Remote) && !(*localScope)(id))
                 continue;
             candidates.push_back({id, priorityOf(index->entry(id), id, inProfile), false,
                 byTime ? sortTime(index->modified(id), until) : FileTime {0}});
@@ -2978,6 +2961,9 @@ void SearchEngine::runContentSearch(const Job& job)
                 return;
             UnderFolder inProfile(*index, personalFolders);
             UnderFolders inScope(*index, scope);
+            std::optional<UnderFolder> localScope;
+            if (!localFolders.empty())
+                localScope.emplace(*index, localFolders);
             std::vector<NameMatcher::Folders> conditionFolders(conditions.size());
             NameMatcher::Folders onlyFilesFolders;
             HiddenFolders::Memo hiddenMemo;
@@ -2987,8 +2973,11 @@ void SearchEngine::runContentSearch(const Job& job)
             const auto entries = index->scanChunk(c);
             for (std::size_t i = 0; i < entries.size(); ++i) {
                 const EntryScan& e = entries[i];
+                const auto id = static_cast<EntryId>(first + i);
+                if (localScope && !(e.flags & EntryFlag::Remote) && !(*localScope)(id))
+                    continue;
                 // Outside the folders named: neither read nor counted as passed over.
-                const auto within = scoped ? inScope(static_cast<EntryId>(first + i)) : UnderFolders::Where::Inside;
+                const auto within = scoped ? inScope(id) : UnderFolders::Where::Inside;
                 if (within == UnderFolders::Where::Outside)
                     continue;
                 const bool aside = within == UnderFolders::Where::InsideAside; // a system folder named: read
@@ -3039,7 +3028,6 @@ void SearchEngine::runContentSearch(const Job& job)
                     continue;
                 if (!skippedNames.empty() && nameMatchesAny(name, skippedNames))
                     continue;
-                const auto id = static_cast<EntryId>(first + i);
                 if (bounded && !request.filter.fits(index->modified(id), index->size(id), false))
                     continue; // neither read nor counted as passed over
                 bool let = true;

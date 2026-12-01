@@ -21,9 +21,9 @@ Item {
     // corner collapses the panel instead of expanding the box into it.
     property bool panelMode: false
     property bool minimal: false
-    // 纯净搜索模式: the box keeps its scope tabs and loses the two keys right
-    // of them, the search history and the panel, with words typed too; their
-    // shortcuts stay (GitHub #185, #244). Not the panel's own bar (the way
+    // 纯净搜索模式: with words typed, the box keeps its scope tabs and hides
+    // the favorites, search history and panel buttons. Their shortcuts stay
+    // (GitHub #185, #244). Not the panel's own bar (the way
     // back from it), a folder's or the taskbar box's, which the mode leaves alone.
     // One key for the scopes in place of the tabs: a folder's box always (it
     // is narrow), the launcher's where the settings ask for it (GitHub
@@ -36,12 +36,39 @@ Item {
     // and a pinned box says so by the pin key at the right, as over the taskbar box.
     readonly property bool logoShown: launcher.searchLogo
     readonly property bool menuOpen: headerMenu.item !== null && headerMenu.item.visible
+    readonly property bool editMenuOpen: menuOpen && headerMenu.item.key === "edit"
+    readonly property bool favoritesMenuOpen: menuOpen && headerMenu.item.key === "favorites"
+    readonly property bool favoritesAvailable: !panelMode && !folderMode && !inBox && launcher.hasFavorites
+    readonly property string favoritesShortcut: launcher.previewHotkey === "Alt+B" || launcher.openHotkey === "Alt+B"
+                                                ? "" : "Alt+B"
+    enum EditAction { Cut, Copy, Paste, SelectAll, PickFolder, ClearFolder }
     readonly property string positionAction: panelMode && launcher.logoRightClick === "top" ? "center" : launcher.logoRightClick
     readonly property string positionActionLabel: positionAction === "top" ? qsTr("回到靠上位置")
         : positionAction === "center" ? qsTr("居中")
         : positionAction === "restore" ? qsTr("恢复上次拖动位置") : qsTr("位置菜单")
     function closeMenu() { if (headerMenu.item) headerMenu.item.dismiss() }
-    function menuKey(event) { return menuOpen && headerMenu.item.handleKey(event) }
+    function menuKey(event) {
+        return menuOpen && ((favoritesMenuOpen && event.key === Qt.Key_Alt) || headerMenu.item.handleKey(event))
+    }
+    function favoritesKey(event) {
+        if (!favoritesAvailable || favoritesShortcut.length === 0 || composition.length > 0
+                || event.key !== Qt.Key_B || event.modifiers !== Qt.AltModifier)
+            return false
+        if (!event.isAutoRepeat)
+            showFavorites(true)
+        return true
+    }
+    function showFavorites(fromKeyboard) {
+        if (favoritesMenuOpen) { closeMenu(); return }
+        if (!favoritesAvailable)
+            return
+        favoritesRequested()
+        historyPicker.close()
+        headerMenu.active = true
+        const anchor = favoritesButton.visible ? favoritesButton : input
+        headerMenu.item.popup(-1, "favorites", launcher.favoriteMenuItems(),
+                              anchor.mapToGlobal(anchor.width, anchor.height + 4), fromKeyboard, false, anchor)
+    }
     function activateLogoPosition() {
         if (positionAction === "menu") { showPositionMenu(); return }
         closeMenu()
@@ -51,22 +78,59 @@ Item {
         focusAtEnd()
     }
     function showPositionMenu() {
-        if (menuOpen) { closeMenu(); return }
+        if (menuOpen && headerMenu.item.key === "position") { closeMenu(); return }
         headerMenu.active = true
         const items = [
             { text: qsTr("靠上"), action: 0, enabled: !bar.panelMode },
             { text: qsTr("居中"), action: 1 },
             { text: qsTr("恢复上次拖动位置"), action: 2 }
         ]
-        headerMenu.item.popup(-1, "", items, handle.mapToGlobal(0, handle.height + 4), false)
+        headerMenu.item.popup(-1, "position", items, handle.mapToGlobal(0, handle.height + 4), false)
+    }
+    function showEditMenu(position) {
+        historyPicker.close()
+        editingRequested()
+        input.forceActiveFocus(Qt.MouseFocusReason)
+        headerMenu.active = true
+        const editable = !input.readOnly
+        const items = [
+            { text: qsTr("剪切"), shortcut: "Ctrl+X", action: SearchBar.Cut, enabled: editable && hasSelection },
+            { text: qsTr("复制"), shortcut: "Ctrl+C", action: SearchBar.Copy, enabled: hasSelection },
+            { text: qsTr("粘贴"), shortcut: "Ctrl+V", action: SearchBar.Paste, enabled: editable && launcher.clipboardHasText() },
+            { separator: true },
+            { text: qsTr("全选"), shortcut: "Ctrl+A", action: SearchBar.SelectAll, enabled: input.length > 0 && input.selectedText.length !== input.length }
+        ]
+        if (!folderMode && launcher.scope !== Launcher.Apps && launcher.pluginKeyword.length === 0) {
+            items.push({ separator: true },
+                       { text: qsTr("在文件夹中搜索…"), action: SearchBar.PickFolder })
+            if (panelMode && launcher.folderFilter.length > 0)
+                items.push({ text: qsTr("清除文件夹范围"), action: SearchBar.ClearFolder })
+        }
+        headerMenu.item.popup(-1, "edit", items, position, false)
     }
     Loader {
         id: headerMenu
         active: false
         sourceComponent: ContextMenu {
-            objectName: bar.panelMode ? "panelHeaderMenu" : "searchHeaderMenu"
+            objectName: key === "edit" ? (bar.panelMode ? "panelEditMenu" : "searchEditMenu")
+                       : key === "favorites" ? "searchFavoritesMenu" : (bar.panelMode ? "panelHeaderMenu" : "searchHeaderMenu")
             host: bar.launcher
             onTriggered: (row, action) => {
+                if (key === "favorites") {
+                    bar.launcher.openMenuFavorite(entries[action].path)
+                    return
+                }
+                if (key === "edit") {
+                    switch (action) {
+                    case SearchBar.Cut: if (bar.hasSelection) input.cut(); break
+                    case SearchBar.Copy: if (bar.hasSelection) input.copy(); break
+                    case SearchBar.Paste: if (bar.launcher.clipboardHasText()) input.paste(); break
+                    case SearchBar.SelectAll: input.selectAll(); break
+                    case SearchBar.PickFolder: bar.launcher.pickFolderFilter(); break
+                    case SearchBar.ClearFolder: bar.launcher.setFolderFilter(""); break
+                    }
+                    return
+                }
                 if (action === 0) bar.placement.moveHome()
                 else if (action === 1) bar.placement.centerOnScreen()
                 else bar.placement.restoreDraggedPosition()
@@ -81,6 +145,8 @@ Item {
     Connections {
         target: bar.launcher
         function onLogoRightClickChanged() { bar.closeMenu() }
+        function onFavoritesChanged() { if (bar.favoritesMenuOpen) bar.closeMenu() }
+        function onQueryChanged() { if (bar.favoritesMenuOpen) bar.closeMenu() }
         function onClosingChanged() {
             if (bar.launcher.closing) {
                 historyPicker.close()
@@ -93,6 +159,7 @@ Item {
         function onVisibleChanged() { if (!bar.Window.window.visible) bar.closeMenu() }
     }
     onVisibleChanged: if (!visible) { historyPicker.close(); closeMenu() }
+    onFavoritesAvailableChanged: if (!favoritesAvailable && favoritesMenuOpen) closeMenu()
     readonly property bool folderMode: !panelMode && launcher.folderSearch
     readonly property string hiddenPrefix: folderMode ? launcher.typingPrefix : ""
     property bool syncingQuery: false
@@ -130,6 +197,7 @@ Item {
     signal keyPressed(var event)
     signal keyReleased(var event)
     signal editingRequested()
+    signal favoritesRequested()
     signal typed() // the text was edited by the user (not set by the launcher)
 
     // On whole device pixels, as the rows' text (ResultRow.qml): centred, at
@@ -218,6 +286,7 @@ Item {
         frame.addControl(sidebarToggle)
         frame.addControl(fillButton)
         frame.addControl(historyButton)
+        frame.addControl(favoritesButton)
         frame.addControl(regexChip)
         frame.addControl(boxPin)
         frame.addHandle(handle)
@@ -368,8 +437,9 @@ Item {
             : handle.x + handle.width + (styleStart > 0 ? Math.max(6, Theme.fieldInset + styleStart - handle.x - handle.width) : 8)
         anchors.left: bar.left
         anchors.leftMargin: Theme.snap(startX, bar.dpr)
-        anchors.right: bar.minimal ? bar.right : boxPin.visible && !bar.inBox ? boxPin.left : bar.firstKey.left
-        anchors.rightMargin: boxPin.visible || regexChip.visible || fuzzyChip.visible ? 8 : 12
+        anchors.right: bar.minimal ? bar.right : favoritesButton.visible ? favoritesButton.left
+                           : boxPin.visible && !bar.inBox ? boxPin.left : bar.firstKey.left
+        anchors.rightMargin: favoritesButton.visible ? 4 : boxPin.visible || regexChip.visible || fuzzyChip.visible ? 8 : 12
         height: bar.height - grip.y - 2 * grip.height
         y: grip.y + grip.height
         verticalAlignment: TextInput.AlignVCenter
@@ -413,6 +483,12 @@ Item {
         TapHandler {
             acceptedButtons: Qt.LeftButton
             onPressedChanged: if (pressed) bar.editingRequested()
+        }
+        MouseArea {
+            anchors.fill: parent
+            acceptedButtons: Qt.RightButton
+            enabled: !bar.inBox
+            onClicked: (mouse) => bar.showEditMenu(mapToGlobal(mouse.x, mouse.y))
         }
         onTextChanged: bar.reportField()
         onTextEdited: { historyPicker.close(); bar.typed() }
@@ -689,6 +765,23 @@ Item {
 
     // Expands the box into the search panel (Launcher.panel), or collapses
     // it: at the right corner (Ctrl+E too).
+    IconKey {
+        id: favoritesButton
+        objectName: "searchFavoritesButton"
+        visible: bar.favoritesAvailable && !bar.minimal && !bar.pureKeys
+        anchors.right: boxPin.visible ? boxPin.left : bar.firstKey.left
+        anchors.rightMargin: 4
+        y: bar.onPixel((bar.height - height) / 2)
+        height: bar.keyHeight
+        dpr: bar.dpr
+        glyph: "ph:star"
+        checkedGlyph: "ph-fill:star"
+        checked: bar.favoritesMenuOpen
+        tip: qsTr("收藏夹")
+        shortcut: bar.favoritesShortcut
+        onClicked: bar.showFavorites(false)
+    }
+
     IconKey {
         id: expand
         objectName: bar.panelMode ? "panelCollapseButton" : "searchExpandButton"

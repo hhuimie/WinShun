@@ -158,6 +158,24 @@ add_test(NAME tst_settingsfilters_compact COMMAND $<TARGET_FILE:WinShun>
     --preview-settings "${CMAKE_CURRENT_BINARY_DIR}/settings-filters-compact" --file-types --compact)
 set_tests_properties(tst_settingsfilters tst_settingsfilters_compact PROPERTIES RUN_SERIAL TRUE TIMEOUT 90
     ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
+add_test(NAME tst_appvisibility COMMAND $<TARGET_FILE:WinShun>
+    --preview-settings "${CMAKE_CURRENT_BINARY_DIR}/app-visibility" --app-visibility --renderer d3d11)
+set_tests_properties(tst_appvisibility PROPERTIES RUN_SERIAL TRUE TIMEOUT 90
+    ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
+add_test(NAME tst_favoriteslocations COMMAND $<TARGET_FILE:WinShun>
+    --preview-settings "${CMAKE_CURRENT_BINARY_DIR}/favorite-system-locations" --favorite-system-locations --renderer d3d11)
+add_test(NAME tst_favoriteslocations_scaled COMMAND $<TARGET_FILE:WinShun>
+    --preview-settings "${CMAKE_CURRENT_BINARY_DIR}/favorite-system-locations-scaled" --favorite-system-locations
+    --renderer d3d11 --scale 1.75 --dark --english)
+set_tests_properties(tst_favoriteslocations tst_favoriteslocations_scaled PROPERTIES RUN_SERIAL TRUE TIMEOUT 90
+    ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
+add_test(NAME tst_searchfavoritesmenu COMMAND $<TARGET_FILE:WinShun>
+    --preview-results "${CMAKE_CURRENT_BINARY_DIR}/search-favorites-menu" --search-favorites-menu --renderer d3d11)
+add_test(NAME tst_searchfavoritesmenu_scaled COMMAND $<TARGET_FILE:WinShun>
+    --preview-results "${CMAKE_CURRENT_BINARY_DIR}/search-favorites-menu-scaled" --search-favorites-menu
+    --renderer d3d11 --scale 1.75 --dark --english)
+set_tests_properties(tst_searchfavoritesmenu tst_searchfavoritesmenu_scaled PROPERTIES RUN_SERIAL TRUE TIMEOUT 90
+    ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
 # #111: the settings window keeps its Screen attached objects few; each one is
 # work on every move to another monitor (docs/pitfalls.md).
 add_test(NAME tst_settingsscreen COMMAND $<TARGET_FILE:WinShun>
@@ -885,6 +903,19 @@ add_test(NAME tst_settings COMMAND tst_settings)
 set_tests_properties(tst_settings PROPERTIES
     ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
 
+add_test(NAME tst_localcontentfolders_settings COMMAND tst_settings localContentFoldersPreference -o -,txt)
+add_test(NAME tst_localcontentfolders_core COMMAND tst_core
+    localContentFolders contentIntake contentAutoSearchReadsFreshText relocatedPersonalFoldersKeepPriority -o -,txt)
+add_test(NAME tst_localcontentfolders_ui COMMAND $<TARGET_FILE:WinShun>
+    --preview-settings "${CMAKE_CURRENT_BINARY_DIR}/local-content-folders" --content-folders --renderer d3d11)
+add_test(NAME tst_localcontentfolders_ui_scaled COMMAND $<TARGET_FILE:WinShun>
+    --preview-settings "${CMAKE_CURRENT_BINARY_DIR}/local-content-folders-scaled" --content-folders --renderer d3d11
+    --scale 1.75 --dark --english)
+set_tests_properties(tst_localcontentfolders_settings tst_localcontentfolders_core
+    tst_localcontentfolders_ui tst_localcontentfolders_ui_scaled PROPERTIES TIMEOUT 90
+    ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
+set_tests_properties(tst_localcontentfolders_ui tst_localcontentfolders_ui_scaled PROPERTIES RUN_SERIAL TRUE)
+
 # The screenshot plugin's settings, capture.ini (src/capture-plugin/CaptureSettings).
 qt_add_executable(tst_capturesettings tst_capturesettings.cpp
     ${PROJECT_SOURCE_DIR}/src/capture-plugin/CaptureSettings.cpp ${PROJECT_SOURCE_DIR}/src/app/platform/IniStore.cpp
@@ -1543,6 +1574,14 @@ qt_add_resources(tst_ocrpackage "ocr_package_test"
         "${PROJECT_SOURCE_DIR}/resources/ocr/package.json"
         "${PROJECT_SOURCE_DIR}/third_party/ppocr/LICENSE")
 add_test(NAME tst_ocrpackage COMMAND tst_ocrpackage)
+add_test(NAME tst_ocrpackage_publish_runtime COMMAND tst_ocrpackage runtimeInstallRetriesAfterDirectoryUse
+    noPartialInstallation failedReplacementKeepsInstalledFiles realPinnedPackageInstallsAndReadsOffline
+    -o "${CMAKE_CURRENT_BINARY_DIR}/ocr-publish-runtime.txt,txt")
+add_test(NAME tst_ocrpackage_publish_formula COMMAND tst_ocrpackage formulaInstallRetriesAfterDirectoryUse
+    formulaModelFetchesTheRuntimeFirst -o "${CMAKE_CURRENT_BINARY_DIR}/ocr-publish-formula.txt,txt")
+set_tests_properties(tst_ocrpackage_publish_runtime tst_ocrpackage_publish_formula PROPERTIES TIMEOUT 60
+    ENVIRONMENT "QTEST_FUNCTION_TIMEOUT=60000"
+    ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
 
 qt_add_executable(tst_uifont tst_uifont.cpp ${PROJECT_SOURCE_DIR}/src/app/UiFont.cpp)
 target_include_directories(tst_uifont PRIVATE ${PROJECT_SOURCE_DIR}/src/app)
@@ -1874,7 +1913,9 @@ set_tests_properties(tst_translate PROPERTIES
 qt_add_executable(tst_localmodel tst_localmodel.cpp)
 target_include_directories(tst_localmodel PRIVATE ${PROJECT_SOURCE_DIR}/src/plugins-sdk)
 target_link_libraries(tst_localmodel PRIVATE wslocalmodel Qt6::Test)
-target_compile_definitions(tst_localmodel PRIVATE WINSHUN_LOCALMODEL_MANIFEST="${PROJECT_SOURCE_DIR}/src/localmodel-plugin/package/plugin.json")
+add_dependencies(tst_localmodel WinShunLocalModel)
+target_compile_definitions(tst_localmodel PRIVATE WINSHUN_LOCALMODEL_MANIFEST="${PROJECT_SOURCE_DIR}/src/localmodel-plugin/package/plugin.json"
+    WINSHUN_LOCALMODEL_EXE="$<TARGET_FILE:WinShunLocalModel>")
 set_target_properties(tst_localmodel PROPERTIES WIN32_EXECUTABLE FALSE)
 add_test(NAME tst_localmodel COMMAND tst_localmodel)
 set_tests_properties(tst_localmodel PROPERTIES
@@ -1991,6 +2032,13 @@ add_test(NAME tst_plugin COMMAND tst_plugin -o -,txt)
 add_test(NAME tst_pluginsdk COMMAND tst_pluginsdk -o -,txt)
 set_tests_properties(tst_pluginsdk PROPERTIES
     ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
+# The Python SDK (src/plugins-sdk/winshun.py), driven over its pipes as Win顺
+# drives a resident plugin; left out where the build finds no Python.
+find_package(Python3 COMPONENTS Interpreter)
+if(Python3_Interpreter_FOUND)
+    add_test(NAME tst_pysdk COMMAND Python3::Interpreter -I ${CMAKE_CURRENT_SOURCE_DIR}/tst_pysdk.py
+        ${PROJECT_SOURCE_DIR}/src/plugins-sdk)
+endif()
 # Importing clipboard history (Ditto, text, CSV): the reader with a real store.
 qt_add_executable(tst_clipimport tst_clipimport.cpp ${PROJECT_SOURCE_DIR}/src/app/ClipImport.cpp
     ${PROJECT_SOURCE_DIR}/src/app/ClipImage.cpp
@@ -2096,8 +2144,10 @@ qt_add_executable(tst_pinclipboard tst_pinclipboard.cpp
     ${PROJECT_SOURCE_DIR}/src/capture-plugin/PinImage.cpp
     ${PROJECT_SOURCE_DIR}/src/app/PictureFile.cpp
     ${PROJECT_SOURCE_DIR}/src/app/ClipImage.cpp
-    ${PROJECT_SOURCE_DIR}/src/app/platform/ClipboardWatcher.cpp)
+    ${PROJECT_SOURCE_DIR}/src/app/platform/ClipboardWatcher.cpp
+    ${PROJECT_SOURCE_DIR}/src/app/platform/Paster.cpp)
 target_include_directories(tst_pinclipboard PRIVATE ${PROJECT_SOURCE_DIR}/src/capture-plugin ${PROJECT_SOURCE_DIR}/src/capture ${PROJECT_SOURCE_DIR}/src/app)
+target_compile_definitions(tst_pinclipboard PRIVATE WINSHUN_TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/data")
 target_link_libraries(tst_pinclipboard PRIVATE wscore Qt6::Gui Qt6::Test user32 gdi32 shell32 shcore ole32 windowscodecs version)
 set_target_properties(tst_pinclipboard PROPERTIES WIN32_EXECUTABLE FALSE QT_QML_MODULE_NO_IMPORT_SCAN TRUE)
 add_test(NAME tst_pinclipboard COMMAND tst_pinclipboard -o -,txt)

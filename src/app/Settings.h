@@ -619,6 +619,7 @@ struct Settings {
     // hot. Kept while the index is off: a liking, not a state of the index.
     bool contentIndexWhenIdle = false;
     bool contentInLowPriority = false; // 内容 also looks in system, program and tool folders
+    QStringList contentFolders; // local folders; empty uses the whole local file index
     bool contentDocuments = true; // and in Word, Excel, PowerPoint and PDF files (documentExtensions())
 
     // [Clipboard]
@@ -785,6 +786,9 @@ struct Settings {
     // GalleryHidden=: the library's plugins put away as 不感兴趣 (GitHub #442), by id;
     // one installed all the same shows as any other.
     QStringList pluginGalleryHidden;
+    // GalleryOrder=: how the library is ordered (its 排序): installs (the
+    // most installed first), newest (the last listed) or updated.
+    QString pluginGalleryOrder = QStringLiteral("installs");
     bool pluginBuiltinsExpanded = false; // BuiltinsExpanded=: keep installed plugins within reach
     int pluginMaxResident = 8; // MaxResident=: resident plugins running at once, the longest unused leaving past it; 0: no limit (GitHub #252)
 

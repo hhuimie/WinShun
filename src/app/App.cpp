@@ -273,6 +273,8 @@ IndexService::Options indexOptions(const Settings& settings, bool folders)
     options.content.includeLowPriority = settings.contentInLowPriority;
     options.content.documents = settings.contentDocuments;
     options.content.hidden = options.hidden;
+    for (const QString& path : settings.contentFolders)
+        options.content.localFolders.push_back(Settings::indexFolderPath(path));
     if (folders)
         options.folders = settings.indexFolderPaths();
     else
@@ -2644,7 +2646,7 @@ namespace {
 constexpr QStringView kScreenshotPlugin = u"winshun.capture";
 
 // A picture the screenshot plugin hands over (clipboard_add_image): its
-// pixels behind a small header (the plugin's writePicture), so neither side
+// pixels behind a small header (writeClipboardImageFile), so neither side
 // encodes a PNG for the other. Null if it is not one.
 QImage readHandedPicture(const QString& path)
 {
@@ -5985,7 +5987,7 @@ void App::applyFolderMenu()
         menu->setDialogGo([this](HWND dialog, const QString& folder) { // the hotkey over a file dialog
             if (!m_dialogJump)
                 return false;
-            m_dialogJump->go(dialog, folder.toStdWString(), false);
+            m_dialogJump->go(dialog, folder.toStdWString(), filedialog::Destination::Folder);
             return true;
         });
         menu->setHostedFolder([this](HWND frame, HWND control) { return hostedPlace(frame, control).value_or(QString()); });
@@ -6140,12 +6142,16 @@ void App::applyDialogs()
         if (!m_dialogEngine)
             m_dialogEngine = std::make_unique<SearchEngine>(m_index.get(), m_apps.get(), m_places.get());
         m_dialogBar = std::make_unique<DialogBar>(m_dialogEngine.get(), m_history.get(),
-            m_favorites.get(), [this](HWND dialog, std::wstring path, bool isFile, bool open) {
+            m_favorites.get(), [this](HWND dialog, std::wstring path, filedialog::Destination destination) {
                 // An elevated dialog goes through the service helper (to the
                 // folder, a file's name in the box, never Open: #353); a failure
                 // falls back to copying the path. A normal one is driven directly.
                 if (integrity::higherThanOurs(dialog)) {
-                    const QString copyPath = QString::fromStdWString(path);
+                    const std::size_t slash = path.find_last_of(L'\\');
+                    const bool file = destination != filedialog::Destination::Folder && slash != std::wstring::npos;
+                    std::wstring folder = file ? path.substr(0, slash == 2 ? 3 : slash) : path;
+                    const bool reveal = destination == filedialog::Destination::FileLocation;
+                    const QString copyPath = QString::fromStdWString(reveal ? folder : path);
                     if (!(m_serviceNav && m_serviceNav->available())) {
                         // A copy-only bar copies by itself; this one still
                         // thought the service could (not told yet that it
@@ -6154,10 +6160,7 @@ void App::applyDialogs()
                             m_dialogBar->copyPathFallback(dialog, copyPath);
                         return;
                     }
-                    const std::size_t slash = path.find_last_of(L'\\');
-                    const bool named = isFile && slash != std::wstring::npos;
-                    std::wstring folder = named ? path.substr(0, slash == 2 ? 3 : slash) : path;
-                    std::wstring name = named ? path.substr(slash + 1) : std::wstring();
+                    std::wstring name = file && !reveal ? path.substr(slash + 1) : std::wstring();
                     m_serviceNav->navigate(dialog, std::move(folder), std::move(name), [this, dialog, copyPath](bool ok) {
                         if (ok)
                             return;
@@ -6169,7 +6172,7 @@ void App::applyDialogs()
                     return;
                 }
                 if (m_dialogJump)
-                    m_dialogJump->go(dialog, std::move(path), isFile, open);
+                    m_dialogJump->go(dialog, std::move(path), destination);
             });
         connect(m_dialogBar.get(), &DialogBar::openingKeysWatchRequested, this, &App::watchOpeningKeys);
         connect(m_dialogBar.get(), &DialogBar::excludeAppRequested, this, &App::excludeFromDialogBar);
@@ -7413,19 +7416,36 @@ void App::showClipboard()
 bool App::takeClipboardFrontBack()
 {
     // Gone already: Esc or a paste brought the game back (Clipboard::dismiss).
-    if (!m_clipWindow || !m_clipWindow->isVisible() || m_clipPrewarming.load())
+    if (!m_clipOver.focusTaken || !m_clipWindow || !m_clipWindow->isVisible() || m_clipPrewarming.load())
         return false;
+    const HWND frontWindow = ::GetForegroundWindow();
+    // Qt can deliver the queued deactivation after the native window recovered.
+    if (frontWindow == reinterpret_cast<HWND>(m_clipWindow->winId()))
+        return true;
     const HWND target = m_clipboard->target();
     const auto held = [](int vk) { return (::GetAsyncKeyState(vk) & 0x8000) != 0; };
-    const PanelFocusLoss loss {.focusTaken = m_clipOver.focusTaken,
+    const FrontTaker taker = foreground::takerOf(frontWindow, target);
+    LASTINPUTINFO last {sizeof last};
+    const bool openingInputOnly = ::GetLastInputInfo(&last)
+        && static_cast<std::int32_t>(last.dwTime - static_cast<DWORD>(m_clipOver.at))
+            <= static_cast<std::int32_t>(kClipboardHotkeyReleaseMs);
+    const bool shellFlyout = taker == FrontTaker::Other && win::isShellFlyout(frontWindow);
+    const PanelFocusLoss loss {.focusTaken = true,
         .targetMinimized = target && ::IsIconic(target),
-        .taker = foreground::takerOf(::GetForegroundWindow(), target),
+        .taker = taker,
         .inputHeld = held(VK_LBUTTON) || held(VK_RBUTTON) || held(VK_MBUTTON) || held(VK_MENU) || held(VK_LWIN)
             || held(VK_RWIN),
+        .openingInputOnly = openingInputOnly,
         .shownMs = ::GetTickCount64() - m_clipOver.at,
         .takenBack = m_clipOver.takenBack};
-    if (!panelTakesFrontBack(loss))
+    if (shellFlyout || !panelTakesFrontBack(loss)) {
+        diagnostics::record(u"clipboard-game-focus-loss"_s,
+            {{u"taker"_s, QString::fromLatin1(frontTakerName(loss.taker))}, {u"shown_ms"_s, static_cast<qint64>(loss.shownMs)},
+                {u"target_minimized"_s, loss.targetMinimized}, {u"input_held"_s, loss.inputHeld},
+                {u"opening_input_only"_s, loss.openingInputOnly}, {u"shell_flyout"_s, shellFlyout},
+                {u"taken_back"_s, loss.takenBack}});
         return false;
+    }
     ++m_clipOver.takenBack;
     const bool front = toFront(m_clipWindow) != win::Front::Refused;
     diagnostics::record(u"clipboard-kept"_s,

@@ -45,6 +45,26 @@ class SettingsTest : public QObject {
     Q_OBJECT
 
 private slots:
+    void localContentFoldersPreference()
+    {
+        QTemporaryDir profile;
+        QVERIFY(profile.isValid());
+        ws::Settings::useProfile(profile.path());
+        ws::Settings settings;
+        settings.load();
+        QVERIFY(settings.contentFolders.isEmpty());
+        const QStringList folders {u"D:\\项目甲,2026"_s, u"E:\\工作笔记"_s};
+        settings.contentFolders = folders;
+        QVERIFY(settings.saveChecked());
+        ws::Settings restored;
+        restored.load();
+        QCOMPARE(restored.contentFolders, folders);
+        restored.contentFolders.clear();
+        QVERIFY(restored.saveChecked());
+        settings.load();
+        QVERIFY(settings.contentFolders.isEmpty());
+    }
+
     void pureSearchPreference()
     {
         QTemporaryDir profile;
@@ -238,6 +258,37 @@ private slots:
         ws::Settings emptied;
         emptied.load();
         QVERIFY(emptied.pluginGalleryHidden.isEmpty());
+    }
+
+    // The library's 排序: the most installed first unless the user chose
+    // another; a value from elsewhere that is no order goes back to that.
+    void pluginGalleryOrderRoundTrip()
+    {
+        QTemporaryDir profile;
+        QVERIFY(profile.isValid());
+        ws::Settings::useProfile(profile.path());
+        ws::Settings settings;
+        settings.load();
+        QCOMPARE(settings.pluginGalleryOrder, u"installs"_s);
+        settings.pluginGalleryOrder = u"newest"_s;
+        QVERIFY(settings.saveChecked());
+        ws::Settings restored;
+        restored.load();
+        QCOMPARE(restored.pluginGalleryOrder, u"newest"_s);
+        {
+            QSettings ini(settled(ws::Settings::filePath()), QSettings::IniFormat);
+            ini.setValue(u"Plugins/GalleryOrder"_s, u" Updated "_s);
+        }
+        ws::Settings typed;
+        typed.load();
+        QCOMPARE(typed.pluginGalleryOrder, u"updated"_s);
+        {
+            QSettings ini(settled(ws::Settings::filePath()), QSettings::IniFormat);
+            ini.setValue(u"Plugins/GalleryOrder"_s, u"name"_s);
+        }
+        ws::Settings unknown;
+        unknown.load();
+        QCOMPARE(unknown.pluginGalleryOrder, u"installs"_s);
     }
 
     void startupArgumentsRoundTrip()
@@ -1339,7 +1390,8 @@ private slots:
         for (const QString& key : {u"Shift+Space"_s, u"Alt+Space"_s, u"P"_s, u"Shift+P"_s,
                  u"Ctrl+1"_s, u"Alt+1"_s, u"Ctrl+C"_s, u"Ctrl+Shift+C"_s, u"Ctrl+R"_s,
                  u"Ctrl+J"_s, u"Ctrl+K"_s, u"Ctrl+N"_s, u"Ctrl+P"_s, u"Ctrl+U"_s, u"Ctrl+D"_s, u"Ctrl+,"_s,
-                 u"Alt+F4"_s, u"Shift+F10"_s, u"Meta+P"_s, u"Ctrl+P, Ctrl+O"_s})
+                 u"Alt+F4"_s, u"Shift+F10"_s, u"Meta+P"_s, u"Ctrl+P, Ctrl+O"_s,
+                 u"Ctrl+Home"_s, u"Ctrl+Shift+End"_s, u"Ctrl+PageUp"_s, u"Ctrl+PageDown"_s})
             QVERIFY2(!allowed(key), qPrintable(key));
         const QKeySequence space(u"Space"_s);
         QVERIFY(matches(space, Qt::Key_Space, Qt::NoModifier));

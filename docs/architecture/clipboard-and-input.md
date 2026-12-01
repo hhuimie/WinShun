@@ -27,6 +27,9 @@
 ### 2.1 监听、自写隔离与隐私
 
 - **`ClipboardWatcher`**：独立线程 + 隐藏窗调 `AddClipboardFormatListener`，等 40 ms 聚合；无文字才读图避延迟渲染，解码转 PNG 在同线程。粘贴写入同在监听线程记序号，跳过自身通知（仅置顶，合并粘贴不入库）、不回读防争锁，附 `WinShun.ClipboardEntry`。
+- **快捷指令借用剪贴板**：`selected_text(copy: true)` 快照后确认剪贴板和目标窗口仍有效才模拟复制。读取确认所有者属于目标进程，放回时在剪贴板锁内复核借来的序列号与所有者。监听等借用结束后只跳过借用产生的版本，新复制可照常收录。
+- 文本超过 **65,536 个 UTF-16 码元**时，历史只保存纯文字。请求 HTML、RTF 或 OLE 对象可能让来源应用在界面线程上同步生成整份内容。字节上限只能在生成后检查，因此先用文字长度判断是否请求这些格式。
+- Word 的文档选区即使只有少量文字，也可能为大量图片生成数百 MiB 的 RTF。剪贴板所有者为 `WINWORD.EXE` 且提供文字时，历史只收录纯文字。带 MathML 的独立公式和独立图片继续走原有格式读取。Win顺 监听时只读系统剪贴板，直接 `Ctrl+V` 可使用 Word 提供的原始格式。
 - **隐私标记**：忽略 `ExcludeClipboardContentFromMonitorProcessing`、`Clipboard Viewer Ignore`（免开剪贴板）与 `CanIncludeInClipboardHistory == 0`，支持进程黑名单。
 
 ### 2.2 异步写库与 SQLite（`ClipStore`）
@@ -38,12 +41,15 @@
 ### 2.3 图片原格式、动图与公式
 
 - **`ClipImage` / `ClipPreview`**：处理 GIF/PNG/JPEG/BMP-DIB，先验尺寸再解码；静态按像素、动图按原始字节去重，`imageFormat`/`animated` 兼容旧 PNG。动图写入给原格式、原文件与首帧 PNG/DIB；`ClipPreview` 仅载当前动图、离屏暂停、关闭卸载。
+- 图片历史按格式优先级逐个读取，取到一份数据立即释放剪贴板锁，再解码。解码成功即结束。解码失败时重新打开剪贴板，核对上次锁内采样的序列号和所有者再读取后备格式。采样在取回数据之后，允许延迟渲染更新序列号。
 - **公式与嵌入对象**：独立公式（`MathML` + EMF）与嵌入对象（`Embedded Object`/`Equation.*` `Embed Source`）存图片（缺图 `imageFromEmf` 2× 渲染），原序打包 `formats`（`packClipFormats`，超 16/32 MB 退普通复制），线性文本存 `Clip::searchText`（优先 `ocr`，`Shift+Enter` 粘），排除回链、OLE 私有格式与单 `Embed Source`。Word 同给文字与 `\mmath` RTF 作富文本并存 `look` 及 `documentFormatName`。
+- **公式识别复制的公式（#514）**：`Clipboard::copyFormula` 存 `look`（插件画的 3 倍白底黑字 PNG）与 `Clip::formula`。列表行不显示代码：`ClipModel` 给 `formulaWidth`/`formulaHeight`（文档尺寸，`look` ÷ `kClipLookScale`），`TitleRole` 只剩备注；`ClipRow` 在标题位置画公式，字与标题同大（11 pt → `titleSize`），超宽按无按钮时的文字宽度缩小，悬停出按钮只截断加省略号、不重新缩放；行高由 `formulaNeeded` 定，夹在文字行与图片行之间。颜色走 `ClipThumbnailProvider` 的 `?ink=<argb>`：按灰度把白底变透明、黑字变 `Theme.text`，深浅主题与高亮下都像正文。预览与悬停预览仍显示原样（白底）在代码上方；粘贴不变。UIAccess 显示进程经 `DisplayRows` 角色名同步这两个字段。
 
 ### 2.4 本地 OCR 与镜像下载
 
 - **`TextRecognizer`**：低优先级线程顺序识别（新图优先、空闲释放），写 `clips.ocr` 供 `ClipMatcher` 拼音搜索，启动 20 s 补扫、切引擎重扫。截图插件交来的图若带着已读出的文字（`clipboard_add_image` 的 `words`，引擎为 PP-OCRv6 时才采用），`Clipboard` 补上二维码内容后在图片落盘时直接写入（`m_wordsInHand`），不再排队识别。截图复制到剪贴板时，像素随 `ClipWrite::image` 交给 `ClipboardWatcher`，`CF_DIB`（24 位，`writeDib24Rows`）/ `CF_DIBV5`（32 位带透明度，`writeDibRows`）直接写进剪贴板的内存块，不再解码刚编好的 PNG、也不经中间字节数组。优先离线 `PaddleOcr`（PP-OCRv6 tiny + ONNX Runtime CPU，共享 `dataDir()/components/ppocr-v6-ort1.30.0-x64`）；装了高精度识别模型（`components/ppocr-v6-rec-small`，PP-OCRv6 small，含日文假名与 15565 个汉字）时所有读者改用它读行，检测模型不变，引擎标识变为 `ppocr-v6-small` 触发重扫；用户自选的识别模型（`components/ocr-own-rec`：`model.onnx`、可选 `dictionary.txt`、`.ready` 记原文件名）排在两者之前，引擎标识 `own-<文件名>-<大小>`，装了它就不再因日/韩在前退 Windows；韩语在前、日语在前且未装高精度模型、未装或失败退 `Windows.Media.Ocr`。
 - **`OcrFiles` / `OcrPackage`**：`OcrFiles` 仅本地解析；`OcrPackage` 主程序持有、`std::jthread` 析构前退出，按 `resources/ocr/package.json` 验路径/大小/SHA256 全过才原子发布 `.ready`；截图插件经 `WS_COMPONENTS_DIR` 与 `show_ocr_setup` 共享，不增联网权。`OcrModel`（`OcrPackage` 的子对象）管高精度识别模型：单个 `.onnx` 直接从 ModelScope 固定版本地址下载（不是 Release 附件，不经 GitHub 镜像），大小与 SHA256 全对才暂存后整目录改名发布 `.ready`；装上即用（`PaddleOcr::load` 按自选 → 高精度 → tiny 加载，前者加载失败退后者并记日志），移除先删 `.ready`。自选模型由 `ocr::installOwn` 在工作线程先 `PaddleOcr::tryReadingModel`（只加载该文件并真读一行；模型元数据无 `character` 时用旁边同名 `.txt` 作字典，字数与输出类别不符即拒绝）通过后才复制进组件目录，失败不动现有模型。
+- **发布 OCR 运行库和公式模型**时在同卷改名。目录被短暂占用时最多重试 1.5 秒，最终失败记录 Windows 错误码。替换运行库失败后尝试恢复原目录，恢复失败时提示备份目录名。
 - **`Download`**：`src/core/Download.*` 统一 GitHub 镜像序（`github-mirrors.txt`：`gh-proxy.com` → `ghfast.top` → 原站）与慢源/校验回退，不套用于带凭据/查询参数 URL、API 或任意站点；`cmake/Download.cmake` 共享同源与 SHA256 替换。
 
 ## 3. 剪贴板窗口、无焦点按键路由与 UIAccess 显示
@@ -68,11 +74,12 @@
 ### 4.1 常规粘贴与自身输入框
 
 - **`platform/Paster.*`（`ws::paste`）**：等修饰键松开（`modifiersDown`），监听线程写多格式；曾激活则 `activate` 还焦等 60 ms（无焦点收起直发），经 `sendPasteKeys` 发 `Ctrl+V`（mintty/PuTTY 发 `Shift+Insert`，见 `PasteKeys.h`/`PasteInput.h`）；已按修饰键只发主键；剪切文件再粘改复制。
+- **粘贴版本校验**：监听线程在锁内记录写入序列号。Windows 关锁时可能为合成格式增加序号，只有所有者仍是本次写入的窗口才采用关锁后的值。还焦前及实际发键或发送 `WM_PASTE` 前核对版本，已被覆盖就取消这次自动粘贴并保留新内容。填上传窗口文件名的任务在工作线程再次核对。
 - **`TextField.cpp`**：呼出前记 `Qt::ImEnabled` 选区，写剪贴板后文本经 `QInputMethodEvent`（`Selection` + `commitString`）写入支持 `Ctrl+Z`；文件填路径，不粘图。`App::eventFilter` 将单行框（`isOneLine`）多行粘贴去空行合成空格单行。
 
 ### 4.2 管理员代按粘贴与服务 UIAccess 安全边界
 
-- **`platform/ServicePaste.*`**：普通权限发管理员窗 `SendInput` 受 UIPI 丢弃（`integrity::higherThanOurs`）。开 `Clipboard/PasteElevated`（默认开）时，后台单连接调 `servicepaste::paste`（`OpenPaste{HWND}`），服务启 `--paste-keys <hwnd>`（限 3 s），`InputListener.cpp::pasteInto` 仅按 `PasteKeys.h` 键序即退；目标须本会话可见顶层 High 窗且仍在最前台，管理员“打开”框贴文件不走代按。开关不防同用户进程内注入。
+- **`platform/ServicePaste.*`**：普通权限发管理员窗 `SendInput` 受 UIPI 丢弃（`integrity::higherThanOurs`）。开 `Clipboard/PasteElevated`（默认开）时，后台发送 `OpenPaste{HWND, sequence}`，服务启 `--paste-keys <hwnd> <sequence>`（限 3 s）。`InputListener.cpp::pasteInto` 确认目标是本会话可见的前台顶层 High 窗，且剪贴板序列号仍相符，才发键。旧服务只支持无序列号请求，新界面提示手动粘贴，新服务兼容旧界面的请求。管理员“打开”框贴文件走手动粘贴。开关不防同用户进程内注入。
 - **助手加固（`launchSessionHelper`）**：会话助手用非管理员用户令牌（`TokenIsElevated=0`）+ UIAccess + 高完整性运行（非 SYSTEM、无写他进程内存权），`helperEnvironment` 锁定系统目录、`Path`、`TEMP`/`TMP` 并删 `__COMPAT_LAYER` 防 `HKCU\Environment` 劫持。
 - **提权对话框导航（`ServiceDialogNav`）**：`OpenDialogNav`（`--navigate-dialog`）双端字符串校验目录与单文件名（`isValidFolderRequest`/`isValidFileName`），服务不以 SYSTEM 碰路径；助手直调 `System32\UIAutomationCore.dll` `DllGetClassObject` 建 `CUIAutomation8`（绕过 `HKCU\Software\Classes`），本地化名经 `SHGetLocalizedName` + `svcloc::pathProtected` 以数据文件加载，除旧式无地址栏/AutoCAD 复核目录填 `\` 确认还原原名外不代按确定。
 
@@ -80,7 +87,7 @@
 |---|---|---|---|---|
 | 管理员双击监听 | `kCapabilityKeyListener` | 交互用户 ACL（禁低完整性/AppContainer/远程）+ 同会话 | 租约 + 心跳 | 本地 Raw Input |
 | 提权对话框跳转 | `OpenDialogNav` / `kCapabilityDialogNav`、`kCapabilityDialogNavName` | `mayNavigateDialogs`（同目录或 `--installed-from`；其余 `kCapabilityDialogNavBesideOnly`） | 每 PID 限 1（`ERROR_BUSY`），Job | 复制路径 |
-| 管理员代按粘贴 | `OpenPaste` / `kCapabilityPasteRelay` | 同 `mayNavigateDialogs`（非本份隐藏能力位，回 `ERROR_ACCESS_DENIED`） | 每 PID 限 1，限 3 s | 仅复制提示 |
+| 管理员代按粘贴 | `OpenPaste` / `kCapabilityPasteRelay`、`kCapabilityPasteSequence`（小版本 11） | 同 `mayNavigateDialogs`（非本份隐藏能力位，回 `ERROR_ACCESS_DENIED`） | 每 PID 限 1，限 3 s | 仅复制提示 |
 | UIAccess 独立显示 | `OpenClipboardDisplay`（小版本 5） | `requesterIsWinShun`（同目录且路径/所有者受保护 `WinShun.exe`） | 租约 + Job + 双端 PID + 白名单环境 | 普通独立窗 |
 | UIAccess 截图表面 | `OpenCaptureSurface` / `kCapabilityCaptureSurface`（小版本 9） | `mayNavigateDialogs` + 自身路径受保护；宿主限 `winshun.capture` 并注入真实插件 PID | 每 PID 限 1（`ERROR_BUSY`）、Job（限 1 进程）、双端管道 PID、仅覆盖非提权 Band>1 `ApplicationFrameWindow`、失活即自毁 | `Win+Shift+Enter` 退全屏 |
 
@@ -112,6 +119,7 @@
 ### 5.2 诊断与测试入口
 
 - **诊断键**：`trigger`（`tap_from`/`listener_ms`/`queued_ms`）、`double-tap-near-miss`、`double-tap-dropped`、`idle-trim`、`key-helper`、`clipboard-hold-end`/`skipped`、`favorite-keys`（`outcome`/`reason`/`front_class`）、`Launcher: lost the front ...`。
+- 剪贴板诊断包的近期读取记录打开耗时、累计持锁耗时与耗时至少 25 ms 的读取阶段，图片锁外解码从持锁计时排除。`clipboard-paste` 记录写入版本，普通发键和版本变化中止还记录发送前的版本。两处都不记录剪贴板正文或文件路径。
 - **实跑探针**：`WinShun.exe --probe-runtime <dir> --favorite-keys-check`（隔离配置，`Ctrl+Alt+Shift+F17`，另一进程的 WinForms 窗记录收到的键）；`--preview-settings <dir> --keys-form` 录制与保存表单。
 - **CTest（输入/剪贴板）**：`tst_favorites`（`keyChords*`/`shortcutFavorites`）、`tst_core`（`hotkeySteps`/`pasteKeys`/`pasteGuard`）、`tst_keylistener`、`tst_keyrouter`、`tst_winkeys`、`tst_admintaphint`、`tst_service`、`tst_clipboard`、`tst_cliplifecycle`、`tst_clipselect`、`tst_clipimage`、`tst_clipfiles`、`tst_pinclipboard`、`tst_clipboarddisplay`、`tst_capturesurface`。
 - **CTest（粘贴/OCR/下载）**：`tst_paster`、`tst_servicepaste`、`tst_servicedialognav`、`tst_pastefile`、`WINSHUN_TEST_NATIVE_DIALOG=1 tst_filepaste`（默认跳过）、`tst_ocr`、`tst_ocrpackage`、`tst_download`、`tst_download_cmake`。

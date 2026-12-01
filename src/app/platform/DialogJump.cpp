@@ -46,13 +46,15 @@ bool hasClass(HWND hwnd, const wchar_t* name)
 bool dialogLike(HWND hwnd)
 {
     return hasClass(hwnd, L"#32770") || hasClass(hwnd, L"TSelectFolderForm") || hasClass(hwnd, L"TSelectDirDlg")
-        || blenderdialog::mayBe(hwnd);
+        || (hasClass(hwnd, L"PulseFolderPickerWindow") && !integrity::higherThanOurs(hwnd)) || blenderdialog::mayBe(hwnd);
 }
 
 // A file dialog for the bar: one we know, or Tessoa's own (filedialog::
 // isTessoaPicker), which we can only name and copy paths for.
 bool fileWindow(HWND hwnd)
 {
+    if (filedialog::isPulsePicker(hwnd))
+        return !integrity::higherThanOurs(hwnd); // the service handles system dialogs, not Pulse's picker
     return filedialog::kind(hwnd) != filedialog::Kind::None || filedialog::isTessoaPicker(hwnd);
 }
 
@@ -540,20 +542,26 @@ void DialogJump::jump()
     });
 }
 
-void DialogJump::go(HWND dialog, std::wstring path, bool isFile, bool open)
+void DialogJump::go(HWND dialog, std::wstring path, filedialog::Destination destination)
 {
     if (!dialog || integrity::higherThanOurs(dialog))
         return;
-    m_worker.post([dialog, path = std::move(path), isFile, open] {
-        filedialog::waitForFront(dialog); // from the bar, it was just handed the front
+    m_worker.post([dialog, path = std::move(path), destination] {
+        const bool inFront = filedialog::waitForFront(dialog); // from the bar, it was just handed the front
         const auto began = std::chrono::steady_clock::now();
-        if (!isFile) {
+        if (destination == filedialog::Destination::FileLocation) {
+            const bool went = inFront && filedialog::revealFile(dialog, path);
+            recordMove("bar-file-location"_L1, dialog, went, began);
+            return;
+        }
+        if (destination == filedialog::Destination::Folder) {
             const bool went = filedialog::goTo(dialog, path);
             recordMove("bar-folder"_L1, dialog, went, began);
             if (!went)
                 qWarning() << "The file dialog did not go to a folder found in it";
             return;
         }
+        const bool open = destination == filedialog::Destination::OpenFile;
         const bool went = filedialog::goToFile(dialog, path, open);
         if (!open) // opened, the dialog is gone: nothing of it to tell
             recordMove("bar-file"_L1, dialog, went, began);

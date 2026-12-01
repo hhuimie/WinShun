@@ -21,6 +21,7 @@
 #include <cwchar>
 #include <latch>
 #include <memory>
+#include <utility>
 #include <vector>
 
 using namespace Qt::StringLiterals;
@@ -42,7 +43,9 @@ constexpr UINT kSettleMs = 40; // programs often put their formats up one after 
 // clipboard back about 1.1 s after its Ctrl+C (measured with 11.3).
 constexpr UINT kHoldMs = 1500;
 constexpr qsizetype kMaxText = 2 * 1024 * 1024; // characters: 4 MB, Windows' own limit for its history
-constexpr qsizetype kFormattedUpTo = 1024 * 1024; // characters: longer text keeps no HTML / RTF
+// Word may build a whole second representation on its UI thread when asked
+// for HTML, RTF or an OLE descriptor. The byte limit only applies afterwards.
+constexpr qsizetype kFormattedUpTo = 64 * 1024; // UTF-16 units; longer copies keep just their text
 constexpr SIZE_T kMaxFormatBytes = 16 * 1024 * 1024;
 constexpr qsizetype kMaxObjectBytes = 32 * 1024 * 1024; // an equation's or an object's formats all together
 // Text with a formula or a picture among its words keeps a picture of how it
@@ -142,6 +145,18 @@ public:
     {
     }
     ~ClipboardLock() { close(); }
+    bool isOpen() const { return m_open; }
+    bool reopenIfCurrent(HWND window, DWORD sequence, HWND owner)
+    {
+        Q_ASSERT(!m_open);
+        if (!sequence || !::OpenClipboard(window))
+            return false;
+        m_open = true;
+        if (::GetClipboardSequenceNumber() == sequence && ::GetClipboardOwner() == owner)
+            return true;
+        close();
+        return false;
+    }
     void close()
     {
         if (std::exchange(m_open, false))
@@ -417,7 +432,7 @@ HGLOBAL globalDib(const BITMAPINFOHEADER* header, std::size_t headerSize, const 
 
 struct ClipboardWatcher::WriteJob {
     ClipWrite data;
-    std::function<void(bool)> done;
+    std::function<void(std::optional<DWORD>)> done;
 };
 
 namespace {
@@ -533,7 +548,7 @@ void ClipboardWatcher::configureWatching(HWND window)
     }
 }
 
-void ClipboardWatcher::write(ClipWrite data, std::function<void(bool)> done)
+void ClipboardWatcher::write(ClipWrite data, std::function<void(std::optional<DWORD>)> done)
 {
     auto job = std::make_unique<WriteJob>(WriteJob{std::move(data), std::move(done)});
     {
@@ -547,7 +562,7 @@ void ClipboardWatcher::write(ClipWrite data, std::function<void(bool)> done)
         --m_pendingWrites;
     }
     if (job->done)
-        job->done(false);
+        job->done(std::nullopt);
 }
 
 void ClipboardWatcher::recordHeldNow()
@@ -605,9 +620,9 @@ LRESULT CALLBACK ClipboardWatcher::wndProc(HWND hwnd, UINT msg, WPARAM wParam, L
         return 0;
     case kWriteMessage: {
         auto* job = reinterpret_cast<WriteJob*>(lParam);
-        const bool ok = self && self->writeNow(job->data);
+        const auto sequence = self ? self->writeNow(job->data) : std::nullopt;
         if (job->done)
-            job->done(ok);
+            job->done(sequence);
         delete job;
         if (self) {
             --self->m_pendingWrites;
@@ -696,18 +711,35 @@ void ClipboardWatcher::read()
     QJsonObject diagnostic {{u"at"_s, QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs)},
         {u"sequence_before"_s, static_cast<qint64>(sequence)}, {u"retry"_s, m_readRetries},
         {u"outcome"_s, u"empty-or-unreadable"_s}};
+    using Clock = std::chrono::steady_clock;
+    using Microseconds = std::chrono::microseconds;
+    QJsonArray slowReads;
+    const auto timedRead = [&](QStringView stage, auto operation, UINT format = 0) {
+        const auto started = Clock::now();
+        auto value = operation();
+        const auto elapsed = std::chrono::duration_cast<Microseconds>(Clock::now() - started);
+        if (elapsed >= std::chrono::milliseconds(25)) {
+            QJsonObject timing {{u"stage"_s, stage.toString()}, {u"elapsed_us"_s, qint64(elapsed.count())}};
+            if (format)
+                timing[u"format"_s] = static_cast<int>(format);
+            slowReads.append(timing);
+        }
+        return value;
+    };
     // Publish even on an early return. Snapshots take only this small mutex;
     // exporting never waits for clipboard rendering or image decoding.
     const auto publish = qScopeGuard([&] {
         if (!diagnostic.contains(u"sequence_after"_s))
             diagnostic[u"sequence_after"_s] = static_cast<qint64>(::GetClipboardSequenceNumber());
+        if (!slowReads.isEmpty())
+            diagnostic[u"slow_reads"_s] = slowReads;
         const std::lock_guard lock(m_diagnosticsMutex);
         ++m_readAttempts;
-        // The retries of one held clipboard are one record, counted, so they
-        // do not push the other reads out of the ring.
-        if (!m_recentReads.isEmpty() && diagnostic.value(u"outcome"_s) == u"open-failed"_s) {
+        // Repeated waits for the same copy do not push other reads out of the ring.
+        const auto outcome = diagnostic.value(u"outcome"_s);
+        if (!m_recentReads.isEmpty() && (outcome == u"open-failed"_s || outcome == u"borrow-pending"_s)) {
             const QJsonObject last = m_recentReads.last().toObject();
-            if (last.value(u"outcome"_s) == u"open-failed"_s
+            if (last.value(u"outcome"_s) == outcome
                 && last.value(u"sequence_before"_s) == diagnostic.value(u"sequence_before"_s)) {
                 diagnostic[u"read_tries"_s] = last.value(u"read_tries"_s).toInt(1) + 1;
                 m_recentReads.removeLast();
@@ -717,8 +749,13 @@ void ClipboardWatcher::read()
             m_recentReads.removeFirst();
         m_recentReads.append(std::move(diagnostic));
     });
-    // Win顺's own borrow (selected_text): the words copied there and what was
-    // put back are not the user's copies. First: a copy held back stays held.
+    // A real copy can replace the borrowed data before selected_text finishes.
+    // Revisit the current sequence once the borrow releases it.
+    if (clipboard_borrow::active()) {
+        diagnostic[u"outcome"_s] = u"borrow-pending"_s;
+        ::SetTimer(m_window.load(), kReadTimer, 200, nullptr);
+        return;
+    }
     if (clipboard_borrow::borrowed(sequence)) {
         m_lastSequence = sequence;
         diagnostic[u"outcome"_s] = u"borrowed"_s;
@@ -786,7 +823,10 @@ void ClipboardWatcher::read()
     }
     DWORD openError = ERROR_SUCCESS;
     int openAttempts = 0;
+    const auto openStarted = Clock::now();
     const bool opened = openClipboard(&openError, &openAttempts);
+    auto lockedAt = Clock::now();
+    diagnostic[u"open_elapsed_us"_s] = qint64(std::chrono::duration_cast<Microseconds>(lockedAt - openStarted).count());
     diagnostic[u"open_attempts"_s] = openAttempts;
     diagnostic[u"last_open_error"_s] = static_cast<qint64>(openError);
     if (!opened) { // held by another program for long: try again in a moment
@@ -802,18 +842,25 @@ void ClipboardWatcher::read()
     m_lastSequence = sequence;
     const bool initial = sequence == m_startSequence;
     ClipboardLock lock(true);
+    Clock::duration lockedFor {};
     diagnostic[u"sequence_opened"_s] = static_cast<qint64>(::GetClipboardSequenceNumber());
     diagnostic[u"initial"_s] = initial;
     // Take the end sample before closing: later image conversion and callbacks
     // must not be mistaken for changes *during* a clipboard read. A changed
     // sequence can also be legitimate delayed rendering; do not discard it.
     const auto finishReading = [&] {
-        if (!diagnostic.contains(u"sequence_after"_s)) {
-            diagnostic[u"sequence_after"_s] = static_cast<qint64>(::GetClipboardSequenceNumber());
-            diagnostic[u"owner_pid_after"_s] = static_cast<qint64>(windowProcess(::GetClipboardOwner()));
-        }
+        const DWORD sequenceAfter = ::GetClipboardSequenceNumber();
+        const HWND ownerAfter = ::GetClipboardOwner();
+        diagnostic[u"sequence_after"_s] = static_cast<qint64>(sequenceAfter);
+        diagnostic[u"owner_pid_after"_s] = static_cast<qint64>(windowProcess(ownerAfter));
+        lockedFor += Clock::now() - lockedAt;
+        diagnostic[u"lock_elapsed_us"_s] = qint64(std::chrono::duration_cast<Microseconds>(lockedFor).count());
+        return std::pair{sequenceAfter, ownerAfter};
     };
-    const auto finished = qScopeGuard(finishReading);
+    const auto finished = qScopeGuard([&] {
+        if (lock.isOpen())
+            finishReading();
+    });
     if (ours) {
         const QByteArray id = readBytes(f.ours, 64);
         diagnostic[u"outcome"_s] = u"own-write"_s;
@@ -846,89 +893,102 @@ void ClipboardWatcher::read()
     diagnostic[u"owner_pid_read"_s] = static_cast<qint64>(fromOwner ? pid : 0);
     diagnostic[u"foreground_fallback"_s] = !fromOwner;
     diagnostic[u"source_pid"_s] = static_cast<qint64>(pid);
-    diagnostic[u"source_exe"_s] = executableName(path);
+    const QString sourceExe = executableName(path);
+    diagnostic[u"source_exe"_s] = sourceExe;
 
     ClipCapture capture;
-    QList<QByteArray> encodedImages;
-    QByteArray dib;
     qint64 tooBig = 0;
     const bool hasText = ::IsClipboardFormatAvailable(CF_UNICODETEXT) != FALSE; // or ANSI text, which becomes it
+    // A Word document selection can generate hundreds of MiB of RTF for only
+    // a few words. Its advertised formats and text length do not reveal that.
+    // Check the owner under the lock: it may have changed during OpenClipboard retries.
+    const DWORD openedOwner = windowProcess(::GetClipboardOwner());
+    const QString openedOwnerExe = openedOwner == pid ? sourceExe : executableName(processPath(openedOwner));
+    const bool wordDocument = hasText && openedOwnerExe.compare(u"WINWORD.EXE", Qt::CaseInsensitive) == 0
+        && !::IsClipboardFormatAvailable(f.mathMl);
+    if (wordDocument)
+        diagnostic[u"word_plain_text"_s] = true;
+    bool readRichFormats = !wordDocument;
     if (::IsClipboardFormatAvailable(CF_HDROP)) {
-        const QStringList files = readFiles();
+        const QStringList files = timedRead(u"file_list", [] { return readFiles(); }, CF_HDROP);
         if (!files.isEmpty()) {
             capture.kind = ClipKind::Files;
             capture.text = files.join(u'\n');
         }
     }
-    if (capture.text.isEmpty() && ::IsClipboardFormatAvailable(CF_UNICODETEXT)) {
+    if (capture.text.isEmpty() && hasText) {
         QJsonObject metadata;
-        QString text = readText(&tooBig, metadata);
+        QString text = timedRead(u"unicode_text", [&] { return readText(&tooBig, metadata); }, CF_UNICODETEXT);
         diagnostic[u"unicode_text"_s] = metadata;
+        readRichFormats = readRichFormats && text.size() <= kFormattedUpTo;
         if (!text.trimmed().isEmpty()) {
             capture.kind = kindOfText(text);
             capture.text = std::move(text);
-            if (capture.text.size() <= kFormattedUpTo) {
+            if (readRichFormats) {
                 if (::IsClipboardFormatAvailable(f.html))
-                    capture.html = withoutTrailingNuls(readBytes(f.html, kMaxFormatBytes));
+                    capture.html = withoutTrailingNuls(timedRead(u"html", [&] { return readBytes(f.html, kMaxFormatBytes); }, f.html));
                 if (::IsClipboardFormatAvailable(f.rtf))
-                    capture.rtf = withoutTrailingNuls(readBytes(f.rtf, kMaxFormatBytes));
+                    capture.rtf = withoutTrailingNuls(timedRead(u"rtf", [&] { return readBytes(f.rtf, kMaxFormatBytes); }, f.rtf));
                 if (::IsClipboardFormatAvailable(f.wpsDocument) || ::IsClipboardFormatAvailable(f.mathMl))
-                    capture.formats = packClipFormats(readKeptFormats(documentFormatName));
+                    capture.formats = packClipFormats(timedRead(u"document_formats", [] { return readKeptFormats(documentFormatName); }));
             }
         }
     }
     // An equation or an embedded object: its own formats too, to paste it
     // back from (pictures are what the history lists it by).
     QList<ClipFormat> object;
-    if (capture.kind != ClipKind::Files && tooBig == 0 && options.images && isObject(f))
-        object = readKeptFormats(objectFormatName);
+    if (capture.kind != ClipKind::Files && readRichFormats && tooBig == 0 && options.images && isObject(f))
+        object = timedRead(u"object_formats", [] { return readKeptFormats(objectFormatName); });
     // Text with a formula or a picture in it (GitHub #367): what the program
     // draws of it (WPS and Word give a metafile of what was copied, which
     // they draw only when asked), for a picture of how it looked. Its words
     // read "a+bc" for a fraction, and a formula WPS gives only as a picture.
     QByteArray lookBits;
-    if (object.isEmpty() && capture.kind != ClipKind::Files && !capture.text.isEmpty() && tooBig == 0 && options.images
+    if (readRichFormats && object.isEmpty() && capture.kind != ClipKind::Files && !capture.text.isEmpty() && tooBig == 0 && options.images
         && capture.text.size() <= kLookUpTo && formattedHasPictures(capture.rtf, capture.html)
         && ::IsClipboardFormatAvailable(CF_ENHMETAFILE)) {
         bool lookTooBig = false;
-        lookBits = metafileBits(kMaxLookBytes, &lookTooBig);
+        lookBits = timedRead(u"metafile", [&] { return metafileBits(kMaxLookBytes, &lookTooBig); }, CF_ENHMETAFILE);
         diagnostic[u"look_bytes"_s] = static_cast<qint64>(lookBits.size());
     }
     // A picture only when there is no text (or it is an equation): Excel and
     // Word offer a picture of what was copied as well, which they draw only
     // when asked for it.
+    DecodedClipImage picture;
     bool imageTooBig = false;
-    if ((capture.text.isEmpty() || !object.isEmpty()) && tooBig == 0 && options.images) {
+    if ((capture.text.isEmpty() || !object.isEmpty()) && readRichFormats && tooBig == 0 && options.images) {
+        static const QList<UINT> imageFormats = [] {
+            QList<UINT> ids;
+            for (const ClipImageOffer& offer : clipImageOffers())
+                ids.append(::RegisterClipboardFormatW(qUtf16Printable(offer.name.toString())));
+            return ids << CF_DIBV5 << CF_DIB;
+        }();
         SIZE_T remaining = kMaxImageBytes;
-        for (const ClipImageOffer& offer : clipImageOffers()) {
-            const QString name = offer.name.toString();
-            const UINT format = ::RegisterClipboardFormatW(qUtf16Printable(name));
+        for (auto candidate = imageFormats.cbegin(); candidate != imageFormats.cend(); ++candidate) {
+            const UINT format = *candidate;
             if (!::IsClipboardFormatAvailable(format))
                 continue;
-            QByteArray bytes = readBytes(format, remaining, &imageTooBig);
+            QByteArray bytes = timedRead(u"image", [&] { return readBytes(format, remaining, &imageTooBig); }, format);
+            if (bytes.isEmpty())
+                continue;
             remaining -= static_cast<SIZE_T>(bytes.size());
-            if (!bytes.isEmpty())
-                encodedImages.append(std::move(bytes));
-        }
-        if (::IsClipboardFormatAvailable(CF_DIBV5))
-            dib = readBytes(CF_DIBV5, remaining, &imageTooBig);
-        if (dib.isEmpty() && ::IsClipboardFormatAvailable(CF_DIB))
-            dib = readBytes(CF_DIB, remaining, &imageTooBig);
-    }
-    finishReading();
-    lock.close(); // the slow part (pictures) without holding the clipboard
-
-    DecodedClipImage picture;
-    for (QByteArray& bytes : encodedImages) {
-        auto candidate = decodeClipImage(std::move(bytes));
-        imageTooBig = imageTooBig || candidate.tooBig;
-        if (!candidate.firstFrame.isNull()) {
-            picture = std::move(candidate);
-            break;
+            // Decode our copy outside the lock. Most copies have several image
+            // formats, and asking for a fallback may make the owner draw it.
+            const auto [imageSequence, imageOwner] = finishReading();
+            lock.close();
+            picture = format == CF_DIBV5 || format == CF_DIB ? encodeClipImage(imageFromDib(bytes))
+                                                            : decodeClipImage(std::move(bytes));
+            imageTooBig = imageTooBig || picture.tooBig;
+            if (!picture.firstFrame.isNull() || remaining == 0 || candidate + 1 == imageFormats.cend()
+                || !lock.reopenIfCurrent(m_window.load(), imageSequence, imageOwner))
+                break;
+            lockedAt = Clock::now();
         }
     }
-    if (picture.firstFrame.isNull() && !dib.isEmpty())
-        picture = encodeClipImage(imageFromDib(dib));
+    if (lock.isOpen()) {
+        finishReading();
+        lock.close();
+    }
     if (!object.isEmpty()) {
         // Listed by the picture it came with, else by its metafile drawn
         // (Word gives an equation no other); pasted from its formats. With
@@ -1011,10 +1071,10 @@ void ClipboardWatcher::read()
         m_callbacks.captured(std::move(capture));
 }
 
-bool ClipboardWatcher::writeNow(const ClipWrite& data)
+std::optional<DWORD> ClipboardWatcher::writeNow(const ClipWrite& data)
 {
     if (data.empty())
-        return false; // an empty request must never erase the user's clipboard
+        return std::nullopt; // an empty request must never erase the user's clipboard
     // A copy held back was the user's (it is the user pasting now), and goes
     // in first: what is pasted is the newer, and moves above it. This write is
     // never read back to release it.
@@ -1031,10 +1091,10 @@ bool ClipboardWatcher::writeNow(const ClipWrite& data)
         else
             ::GlobalFree(handle);
     };
-    const auto fail = [&] {
+    const auto fail = [&]() -> std::optional<DWORD> {
         for (const auto& [format, handle] : items)
             release(format, handle);
-        return false;
+        return std::nullopt;
     };
     // An equation's or an embedded object's own formats first, as the
     // program that copied it put them: Word and WPS paste it from them, the
@@ -1160,7 +1220,10 @@ bool ClipboardWatcher::writeNow(const ClipWrite& data)
 
     if (items.size() <= 1 || !openClipboard())
         return fail();
-    ::EmptyClipboard();
+    if (!::EmptyClipboard()) {
+        ::CloseClipboard();
+        return fail();
+    }
     bool ok = true;
     for (const auto& [format, handle] : items) {
         if (!::SetClipboardData(format, handle)) { // the clipboard owns it once this works
@@ -1168,18 +1231,22 @@ bool ClipboardWatcher::writeNow(const ClipWrite& data)
             ok = false;
         }
     }
+    const DWORD lockedSequence = ::GetClipboardSequenceNumber();
     ::CloseClipboard();
+    // Windows can advance the sequence when CloseClipboard adds synthesized
+    // formats. Accept its final number only while this writer is still the
+    // owner; replacing the clipboard after the close has a different owner.
+    const DWORD closedSequence = ::GetClipboardSequenceNumber();
+    const DWORD written = ::GetClipboardOwner() == m_window.load() ? closedSequence : lockedSequence;
+    m_lastSequence = written;
     if (ok && !data.text.isEmpty() && data.files.isEmpty() && data.imagePath.isEmpty() && data.imageData.isEmpty()) {
         // A sync garbles a paste from the history too (GitHub #181).
         m_lastText = data.text.size() <= kMaxMisreadChars ? data.text : QString();
         m_lastTextAt = std::chrono::steady_clock::now();
     }
-    // Known without reading it back: opening the clipboard for that would
-    // get in the way of the paste that follows (the target opens it then).
-    m_lastSequence = ::GetClipboardSequenceNumber();
     if (ok && id > 0 && m_callbacks.reused)
         m_callbacks.reused(id);
-    return ok;
+    return ok ? std::optional{written} : std::nullopt;
 }
 
 } // namespace ws

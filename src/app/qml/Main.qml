@@ -307,7 +307,8 @@ Window {
         : contentMode && launcher.folderChips.length > 1 ? qsTr("按 Ctrl+Tab 只搜某个文件夹，Tab 切换范围")
         : contentMode ? qsTr("按 Tab 回到文件名搜索")
         : typeStrip.shown ? qsTr("按 Ctrl+Tab 换个类型，Tab 切换范围")
-        : launcher.pluginKeyword.length > 0 ? qsTr("按 Shift+Tab 改搜文件名，Esc 清空关键字后面的文字")
+        // Where Shift+Tab sends the words: the names, or the scope the command was typed in (as the footer says).
+        : launcher.pluginKeyword.length > 0 ? qsTr("按 Shift+Tab %1，Esc 清空关键字后面的文字").arg(launcher.keyHints.tab || qsTranslate("ws::Launcher", "改搜文件名"))
         : launcher.searchesContent ? qsTr("文件名、%1的内容里都没有").arg(launcher.contentFilesLabel)
         : launcher.contentEnabled ? qsTr("按 Tab 切换范围，或搜索文件内容")
         : qsTr("按 Tab 切换范围")
@@ -813,8 +814,8 @@ Window {
         menu.popup(index, launcher.results.pathAt(index), launcher.menuItems(index), globalPos, fromKeyboard)
     }
 
-    function closeContextMenu() {
-        if (searchBar) searchBar.closeMenu()
+    function closeContextMenu(keepHeaderMenu = false) {
+        if (searchBar && !(keepHeaderMenu && (searchBar.editMenuOpen || searchBar.favoritesMenuOpen))) searchBar.closeMenu()
         if (contextMenu)
             contextMenu.dismiss()
         if (panelPage)
@@ -890,6 +891,8 @@ Window {
         } else {
             nameTip.dismiss()
             peekKeywords(false)
+            if (searchBar && searchBar.favoritesMenuOpen)
+                searchBar.closeMenu()
         }
     }
 
@@ -935,6 +938,7 @@ Window {
     }
 
     function handleKey(event) {
+        if (searchBar.favoritesKey(event)) { event.accepted = true; return }
         if (searchBar.menuKey(event)) { event.accepted = true; return }
         if (event.key !== Qt.Key_Control)
             peekKeywords(false) // a shortcut, or typing: no time to read them
@@ -1129,9 +1133,10 @@ Window {
         case Qt.Key_Escape:
             // In a plugin's keyword mode the words after the keyword go; in
             // 内容 in a folder chosen, the words (the folder stays); then the
-            // window. An open preview stays as it is (Alt+P closes it) and
-            // comes back when the launcher opens again.
-            if (selectedCount > 0)
+            // window. A floating preview comes back when the launcher opens.
+            if (window.launcher.panelPreviewOpen)
+                window.launcher.closePanelPreview()
+            else if (selectedCount > 0)
                 window.launcher.clearSelection()
             else if (!window.launcher.clearToKeyword() && !window.launcher.clearContentWords())
                 window.launcher.dismiss()
@@ -1309,7 +1314,7 @@ Window {
             nameTip.dismiss() // another row under the pointer, maybe
             window.launcher.keyboardMoved() // other rows under a pointer that did not move
             window.selectionAnchor = -1
-            window.closeContextMenu() // its row now holds another result
+            window.closeContextMenu(true) // a result menu's row now holds another result
             window.selectFirst()
         }
         function onStatusChanged() { Qt.callLater(window.settleRows) }
@@ -1318,7 +1323,7 @@ Window {
                 view.currentIndex = window.launcher.results.defaultRow()
         }
         function onCurrentRowMoved(index) { // a plugin's list changed under the keyboard: it stays on its row
-            window.closeContextMenu() // it was for the row where it stood
+            window.closeContextMenu(true) // a result menu belonged to the row where it stood
             if (index >= 0 && index < view.count && window.homeIndex < 0 && window.hintIndex < 0)
                 view.currentIndex = index
         }
@@ -1584,6 +1589,11 @@ Window {
                 frame: window.frame
                 dpr: window.dpr
                 onKeyPressed: (event) => window.handleKey(event)
+                onFavoritesRequested: {
+                    window.closeContextMenu()
+                    nameTip.dismiss()
+                    footer.sortMenuOpen = false
+                }
             }
 
             TypeStrip {

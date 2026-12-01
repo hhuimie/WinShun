@@ -254,6 +254,7 @@ class Launcher : public QObject {
     // same way. The app sizes the window (App::setPanel) and then says so
     // here; togglePanel() asks it to.
     Q_PROPERTY(bool panel READ panel NOTIFY panelChanged FINAL)
+    Q_PROPERTY(bool panelPreviewOpen READ panelPreviewOpen NOTIFY panelPreviewChanged FINAL)
     Q_PROPERTY(bool panelSidebarVisible READ panelSidebarVisible WRITE setPanelSidebarVisible NOTIFY panelSidebarVisibleChanged FINAL)
     // The panel's filters as a strip over the rows, not the list down the left (Panel/FiltersOnTop).
     Q_PROPERTY(bool panelFiltersOnTop READ panelFiltersOnTop WRITE setPanelFiltersOnTop NOTIFY panelFiltersOnTopChanged FINAL)
@@ -604,6 +605,8 @@ public:
     // rows refreshed when they change.
     void setFavorites(Favorites* favorites);
     bool hasFavorites() const;
+    Q_INVOKABLE QVariantList favoriteMenuItems() const;
+    Q_INVOKABLE void openMenuFavorite(const QString& path);
     // The system switches (may be none): the rows of one show its state and
     // Enter on them switches it. `stateFile` (state.ini) remembers what was
     // told once.
@@ -805,6 +808,7 @@ public:
     // Context menu (ContextMenu.qml): its entries for a row, the usable
     // screen area around a point, and the native styling of its window.
     Q_INVOKABLE QVariantList menuItems(int row) const;
+    Q_INVOKABLE bool clipboardHasText() const;
     Q_INVOKABLE QRectF screenArea(QPointF globalPos) const;
     Q_INVOKABLE void prepareMenuWindow(QWindow* menu) const;
     // The shell's own context menu (platform/ShellContextMenu) for a file's
@@ -927,6 +931,8 @@ public:
     // Ctrl+C with text picked in the preview: true when it was copied.
     Q_INVOKABLE bool copyPreviewSelection();
     Q_INVOKABLE bool closePreview();
+    bool panelPreviewOpen() const { return m_panelPreviewOpen; }
+    Q_INVOKABLE void closePanelPreview();
     // A folder opened by Enter or a click (one row, not as administrator) is
     // offered here first: true when it was taken there instead of a new
     // window of the file manager (App: the Explorer tab the launcher was
@@ -1113,6 +1119,7 @@ signals:
     void typingFolderChanged();
     void folderSearchChanged();
     void panelChanged();
+    void panelPreviewChanged();
     void panelSidebarVisibleChanged();
     void panelFiltersOnTopChanged();
     void panelToggleRequested();
@@ -1157,7 +1164,17 @@ private:
     // keyword mode shows for it. No side effects (search() asks before it
     // decides whether the rows are new ones).
     std::optional<KeywordMode> matchKeyword(const QString& text) const;
+    // The same, whatever the scope: what 全部 would make of the text
+    // (`shots`: the screenshot history's keyword counts too).
+    std::optional<KeywordMode> keywordOf(const QString& text, bool shots) const;
     std::optional<KeywordMode> matchScreenshotKeyword(const QString& text) const;
+    // The text starts with a command 全部 runs: a keyword's (keywordOf), or
+    // a searching site's keyword and a space ("baidu 天气").
+    bool typedCommand(const QString& text) const;
+    // Part of setQuery: a command typed in 文件, 文件夹, 内容 or 应用 is run
+    // in 全部 (the box goes there while it is typed, m_keywordFrom), and the
+    // scope left comes back once the command is gone from the box.
+    void followKeywordScope();
     // The box holds a keyword alone, nothing after it, and its row leads the
     // list though the list is still the name search's: a plugin command's
     // (Catalog::loneKeyword, where Merge places its hint row or its answer)
@@ -1248,9 +1265,10 @@ private:
     void onSuggestions(const QString& endpoint, const QString& words, const QStringList& suggestions);
     void placeSuggestions();
     void dropSuggestions();
-    void perform(const SearchResult& result, Action action, bool fileChecked = false);
-    void performApp(const SearchResult& app, Action action);
-    void performPlace(const SearchResult& place, Action action);
+    enum class OpenSource { Search, FavoritesMenu };
+    void perform(const SearchResult& result, Action action, bool fileChecked = false, OpenSource source = OpenSource::Search);
+    void performApp(const SearchResult& app, Action action, bool fromSearch);
+    void performPlace(const SearchResult& place, Action action, bool fromSearch);
     // A system switch's row with a backend: false for any other, which is an
     // ordinary place. Enter switches (the window stays, the words selected),
     // Ctrl+Enter opens its page.
@@ -1376,6 +1394,8 @@ private:
     // The search panel's details on show (内容, the panel, the pane open):
     // their 预览 tab is the preview there, never a window beside them (GitHub #224).
     bool detailsShown() const;
+    void showPanelPreview(const FilePreview::Item& item);
+    void hidePanelPreview();
     void handOverPreview(); // the preview window into the details' 预览 tab, and back out of them
     // What a row shows in the preview (none: nothing to); `ask`: a plugin's
     // details are asked for if not known (GitHub #202).
@@ -1606,6 +1626,10 @@ private:
     bool regexTerms() const { return m_regexMode && m_scope != Content; }
     struct PrefixScope { Scope scope; QStringList typeKeys; bool folders; };
     std::optional<PrefixScope> m_filePrefix;
+    // The scope the box was in when a command was typed there: it is in 全部
+    // for the command meanwhile (followKeywordScope). Forgotten when a scope
+    // or a chip is chosen, which is the user's then.
+    std::optional<Scope> m_keywordFrom;
     QString m_prefixWords;
     QString searchText() const { return m_filePrefix ? m_prefixWords : typedQuick().filters.isEmpty() ? m_query.trimmed() : typedQuick().words; }
     // The quick filters named in the box by keyword (":nobin 报告"), and the
@@ -1788,6 +1812,7 @@ private:
     int m_leftPages = 1;
     bool m_previewResume = false; // shown now, and the preview not yet back
     bool m_previewHandedOver = false; // the window gave way to the details' 预览 tab: back when they go
+    bool m_panelPreviewOpen = false;
     int m_tabBeforePreview = 1; // the details' tab Alt+P left for 预览 (匹配 at first): Alt+P again goes back
     void setPreviewWanted(bool on);
     bool m_switchPageTold = false; // "要打开设置页：Ctrl+Enter", said once for good (state.ini)
