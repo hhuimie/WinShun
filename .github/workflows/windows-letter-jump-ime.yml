@@ -42,11 +42,23 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $false
           $qmake = Get-Command qmake.exe -ErrorAction Stop
           $qtDir = Split-Path (Split-Path $qmake.Source -Parent) -Parent
-          $qml = @('src/app/qml/SearchBar.qml', 'src/app/qml/Main.qml', 'src/app/qml/ClipboardPage.qml', 'src/app/qml/DialogBarWindow.qml')
+          $bindings = @{
+            'src/app/qml/Main.qml' = @{ old = 'composing: searchBar.composition.length > 0'; fixed = 'composing: searchBar.inputMethodComposing' }
+            'src/app/qml/ClipboardPage.qml' = @{ old = 'composing: input.preeditText.length > 0'; fixed = 'composing: input.inputMethodComposing' }
+            'src/app/qml/DialogBarWindow.qml' = @{ old = 'composing: input.preeditText.length > 0'; fixed = 'composing: input.inputMethodComposing' }
+          }
+          $utf8NoBom = [Text.UTF8Encoding]::new($false)
+          $qml = @($bindings.Keys)
           try {
-            # Keep the new probe, but use the upstream baseline's input bindings.
-            git restore --source=609fa182 --worktree -- $qml
-            if ($LASTEXITCODE) { throw 'Could not restore the old input bindings' }
+            # Keep the current production code and reverse only the three composing bindings.
+            foreach ($entry in $bindings.GetEnumerator()) {
+              $path = Join-Path $env:GITHUB_WORKSPACE $entry.Key
+              $text = [IO.File]::ReadAllText($path)
+              $fixed = $entry.Value.fixed
+              $old = $entry.Value.old
+              if (-not $text.Contains($fixed, [StringComparison]::Ordinal)) { throw "Missing fixed input binding in $($entry.Key)" }
+              [IO.File]::WriteAllText($path, $text.Replace($fixed, $old), $utf8NoBom)
+            }
             & ./scripts/build.ps1 -QtDir $qtDir -BuildDir build/ime-ci
             . ./scripts/devshell.ps1
             ctest --test-dir build/ime-ci -C Release --output-on-failure -R '^tst_letterjumpopen$'
@@ -74,7 +86,7 @@ jobs:
         run: |
           $qmake = Get-Command qmake.exe -ErrorAction Stop
           $qtDir = Split-Path (Split-Path $qmake.Source -Parent) -Parent
-          & ./scripts/build.ps1 -QtDir $qtDir -BuildDir build/ime-ci -Tests '^tst_(launcherinputtrace|numberhints|settings|letterjumpopen|letterjumpopen_settings|clipboarddisplay|dialogbarvisibility_gpu|dialogbarvisibility_software)$'
+          & ./scripts/build.ps1 -QtDir $qtDir -BuildDir build/ime-ci -Tests '^tst_(keylistener|launcherinputtrace|numberhints|settings|letterjumpopen|letterjumpopen_settings|clipboarddisplay|dialogbarvisibility_gpu|dialogbarvisibility_software)$'
           if ($LASTEXITCODE) { throw 'WinShun build or targeted tests failed' }
           $report = Get-Content -Raw build/ime-ci/tests/letter-jump-open/letter-jump-open.json | ConvertFrom-Json
           if ($report.passed -ne $true) { throw 'The fixed production-window probe did not pass' }
