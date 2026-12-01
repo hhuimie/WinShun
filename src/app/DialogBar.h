@@ -177,6 +177,7 @@ public:
         m_excludedTypes = types;
         m_excludedFileNames = names;
     }
+    void setFileTypes(FileTypes types, const QString& folderKeyword);
     void setExcludedApps(const QStringList& apps); // program files ("notepad.exe") whose dialogs go without
     void setPlace(const QString& name); // Settings::dialogBarPlace: "auto", "below", "left", "right"
     // Settings::dialogBarFolderOnly, Settings::dialogBarFolderFirst.
@@ -376,7 +377,9 @@ private:
     QTimer m_moveTimeout; // should it not get there (or not be restored)
     Place m_place = Place::Auto;
     bool m_folderOnly = false;
-    bool m_folderFirst = false;
+    bool m_folderFirst = true;
+    FileTypes m_fileTypes;
+    QString m_folderKeyword = QStringLiteral("folder");
     QString m_dialogFolder; // the dialog's folder as last read (empty: This PC, a library); see refreshScope()
     QString m_scopeFolder; // ... while m_folderOnly
     void refreshScope();

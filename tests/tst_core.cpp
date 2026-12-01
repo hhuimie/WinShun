@@ -10952,8 +10952,8 @@ private slots:
         QTemporaryDir disk; // real files: the folder's own level is read from the disk
         QVERIFY(disk.isValid());
         const QDir root(disk.path());
-        const QStringList folders {u"Program Files/RevokeMsgPatcher.v2.2"_s, u"Program Files/Telegram"_s, u"elsewhere/tools"_s,
-            u"fav/收藏2.2"_s};
+        const QStringList folders {u"Program Files/RevokeMsgPatcher.v2.2"_s, u"Program Files/Telegram"_s,
+            u"Program Files/nested/Deep2.2"_s, u"elsewhere/tools"_s, u"fav/收藏2.2"_s};
         for (const QString& folder : folders)
             QVERIFY(root.mkpath(folder));
         const QStringList files {u"Program Files/RevokeMsgPatcher.v2.2/RevokeMsgPatcher.exe"_s,
@@ -10997,11 +10997,13 @@ private slots:
         const auto search = [&](const QString& text, bool ownBox, bool only = false) {
             spy.clear();
             SearchEngine::Request request; // as DialogBar::search asks, for an Open dialog
-            request.text = text;
+            const FileTypeQuery typed = splitFileTypeQuery(text, {}, u"folder");
+            request.text = typed.words;
             request.currentFolder = programFiles;
             request.currentFolderOnly = only;
             request.ownBox = ownBox;
-            request.scope = Scope::Files;
+            request.browse = typed.type.has_value();
+            request.scope = typed.type == -2 ? Scope::Folders : Scope::Files;
             request.kindOrder = KindOrder::FilesFirst;
             request.favorites = {{Favorite::Kind::Folder, favorite, u"收藏2.2"_s, u"rmp"_s}};
             engine.submit(std::move(request));
@@ -11029,6 +11031,14 @@ private slots:
         // Nothing named so, a name that sounds alike: the folder's first here too.
         const QStringList alike = search(u"年度报高"_s, true);
         QVERIFY2(alike == (QStringList {u"?年度报告.txt"_s, u"?~年度报告-旧.txt"_s}), qPrintable(alike.join(u'|')));
+
+        // Explorer-style category prefix: only folders, with the current dialog
+        // folder and its descendants still ranked ahead of the rest of the PC.
+        const QStringList folderCategory = search(u":fd 2.2"_s, true);
+        QVERIFY2(folderCategory.contains(u"RevokeMsgPatcher.v2.2"_s), qPrintable(folderCategory.join(u'|')));
+        QVERIFY2(folderCategory.contains(u"Deep2.2"_s), qPrintable(folderCategory.join(u'|'))); // recursively below the dialog folder
+        QVERIFY(!folderCategory.contains(u"python-2.2.txt"_s));
+        QVERIFY(!folderCategory.contains(u"RevokeMsgPatcher.exe"_s));
 
         // Typed in the folder's window (Explorer, Opus): no keywords, the
         // favorites in their place, no names that sound alike (as ever).

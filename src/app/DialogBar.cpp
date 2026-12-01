@@ -684,6 +684,16 @@ bool DialogBar::holdUntilShown(int number, bool open)
     return true;
 }
 
+void DialogBar::setFileTypes(FileTypes types, const QString& folderKeyword)
+{
+    if (m_fileTypes == types && m_folderKeyword == folderKeyword)
+        return;
+    m_fileTypes = std::move(types);
+    m_folderKeyword = folderKeyword;
+    if (m_dialog && !m_query.trimmed().isEmpty())
+        relist();
+}
+
 void DialogBar::setScope(bool folderOnly, bool folderFirst)
 {
     if (m_folderOnly == folderOnly && m_folderFirst == folderFirst)
@@ -777,21 +787,42 @@ void DialogBar::relist()
 
 void DialogBar::search()
 {
+    const FileTypeQuery typed = splitFileTypeQuery(m_query, m_fileTypes, m_folderKeyword);
     SearchEngine::Request request;
-    request.text = m_query;
-    // The whole PC as anywhere: the bar is mostly for going elsewhere (GitHub
-    // #507). Chosen in the settings, where the dialog is first, then
-    // everywhere else, as typing in a folder's window (当前文件夹优先), the
-    // box ours (favorites and their keywords as anywhere); or only there
-    // (GitHub #286).
+    request.text = typed.words;
+    // The dialog's folder first by default, then the whole PC (as Explorer
+    // typing does); the setting can search everywhere or only there (GitHub
+    // #286, #507). The box is ours (ownBox): favorites and their keywords still
+    // work as anywhere.
     dialogbar::SearchScope scope = dialogbar::searchScope(m_folderOnly, m_folderFirst, m_dialogFolder);
     request.currentFolder = std::move(scope.currentFolder);
     request.currentFolderOnly = scope.currentFolderOnly;
     request.ownBox = true;
-    // A folder picker: folders alone (each its own best, not those of the
-    // best matches of all); where to save: folders first.
-    request.scope = foldersOnly() ? Scope::Folders : Scope::Files;
+    request.browse = typed.type.has_value(); // a category alone lists that category
+    // `fd` (or the configured folder keyword): just folders, like the Files tab.
+    request.scope = foldersOnly() || typed.type == -2 ? Scope::Folders : Scope::Files;
     request.kindOrder = m_kind == filedialog::Kind::Save ? KindOrder::FoldersFirst : KindOrder::FilesFirst;
+    if (typed.type && *typed.type >= 0) {
+        const QList<int> selected = typed.types.isEmpty() ? QList<int> {*typed.type} : typed.types;
+        bool anyFolder = false;
+        for (const int index : selected) {
+            if (index < 0 || index >= m_fileTypes.size())
+                continue;
+            const FileType& type = m_fileTypes[index];
+            request.extensions.append(type.extensions);
+            if (type.folder.isEmpty())
+                anyFolder = true;
+            else
+                request.typeFolders.append(type.folder);
+        }
+        if (request.extensions.contains(QString::fromLatin1(kEveryFileExtension)))
+            request.extensions = {QString::fromLatin1(kEveryFileExtension)};
+        else
+            request.extensions.removeDuplicates();
+        request.typeFolders.removeDuplicates();
+        if (anyFolder)
+            request.typeFolders.clear();
+    }
     request.excludedTypes = m_excludedTypes;
     request.excludedFileNames = m_excludedFileNames;
     request.fuzzyMode = m_fuzzyMode;

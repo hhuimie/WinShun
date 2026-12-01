@@ -60,7 +60,8 @@ FileTypeQuery splitFileTypeQuery(const QString& text, const FileTypes& types, QS
             const auto parts = keyword.toString().split(u',', Qt::KeepEmptyParts);
             for (const QString& part : parts) {
                 int type = -1;
-                if (!folderKeyword.isEmpty() && part.compare(folderKeyword, Qt::CaseInsensitive) == 0)
+                if (part.compare(u"fd"_s, Qt::CaseInsensitive) == 0
+                    || (!folderKeyword.isEmpty() && part.compare(folderKeyword, Qt::CaseInsensitive) == 0))
                     type = -2;
                 else {
                     for (qsizetype i = 0; i < types.size(); ++i) {

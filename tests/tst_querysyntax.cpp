@@ -210,6 +210,8 @@ private slots:
         QTest::newRow("trailing-both") << u"down folder:"_s << u"down"_s << -2;
         QTest::newRow("middle") << u"annual :pic report"_s << u"annual report"_s << 0;
         QTest::newRow("case") << u"report PIC:"_s << u"report"_s << 0;
+        QTest::newRow("fd-prefix") << u":fd report"_s << u"report"_s << -2;
+        QTest::newRow("fd-suffix") << u"report FD:"_s << u"report"_s << -2;
         QTest::newRow("quoted") << u"\":folder\""_s << u"\":folder\""_s << -1;
         QTest::newRow("unclosed-quote") << u"\"report :folder"_s << u"\"report :folder"_s << -1;
         QTest::newRow("quoted-words") << u"\"annual report\" :folder"_s << u"\"annual report\""_s << -2;

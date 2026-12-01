@@ -1493,7 +1493,7 @@ void Settings::load()
 
     // Before the list: writing it (defaults new to the file) rewrites the whole group.
     fileTypes = readFileTypes(s, d.fileTypes);
-    QSet<QString> typeKeywords{folderKeyword};
+    QSet<QString> typeKeywords{folderKeyword, u"fd"_s};
     for (FileType& type : fileTypes) {
         if (typeKeywords.contains(type.keyword))
             type.keyword.clear();

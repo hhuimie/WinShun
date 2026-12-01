@@ -1894,6 +1894,9 @@ private slots:
         const auto folder = ws::splitFileTypeQuery(u"  :FoLdEr 报告 2026 "_s, types, u"folder");
         QCOMPARE(folder.type, std::optional<int>(-2));
         QCOMPARE(folder.words, u"报告 2026"_s);
+        const auto folders = ws::splitFileTypeQuery(u"fd: 报告"_s, types, u"folder");
+        QCOMPARE(folders.type, std::optional<int>(-2));
+        QCOMPARE(folders.words, u"报告"_s);
         const auto pictures = ws::splitFileTypeQuery(u":pictures"_s, types, u"folder");
         QCOMPARE(pictures.type, std::optional<int>(1));
         QVERIFY(pictures.words.isEmpty());
@@ -1923,6 +1926,13 @@ private slots:
         QCOMPARE(loaded.fileTypes, types);
         QCOMPARE(loaded.folderKeyword, u"dir"_s);
         QVERIFY(loaded.showModifiedTime);
+
+        // `fd` is reserved for the built-in folders-only search category.
+        types[0].keyword = u"fd"_s;
+        settings.fileTypes = types;
+        settings.save();
+        loaded.load();
+        QVERIFY(loaded.fileTypes[0].keyword.isEmpty());
     }
 
     // The strip's order after 不限: 文件夹 among the kinds (folderChipAt), any of
@@ -2006,7 +2016,7 @@ private slots:
         loaded.save();
         {
             QSettings ini(settled(ws::Settings::filePath()), QSettings::IniFormat);
-            ini.setValue(u"QuickFilters/size"_s, 5);
+            ini.setValue(u"QuickFilters/size"_s, 6);
             ini.setValue(u"QuickFilters/1/Keyword"_s, u" :NoBin "_s);
             ini.setValue(u"QuickFilters/2/Keyword"_s, u"nobin"_s);
             ini.setValue(u"QuickFilters/3/Keyword"_s, u"doc"_s);
@@ -2016,17 +2026,22 @@ private slots:
             ini.setValue(u"QuickFilters/5/Name"_s, u"第五个"_s);
             ini.setValue(u"QuickFilters/5/Query"_s, u"ext:txt"_s);
             ini.setValue(u"QuickFilters/5/Keyword"_s, loaded.folderKeyword);
+            ini.setValue(u"QuickFilters/6/Name"_s, u"第六个"_s);
+            ini.setValue(u"QuickFilters/6/Query"_s, u"ext:zip"_s);
+            ini.setValue(u"QuickFilters/6/Keyword"_s, u"fd"_s);
             ini.setValue(u"QuickFilters/2/Sort"_s, u" Newest "_s); // GitHub #392: tidied as the settings' sort
             ini.setValue(u"QuickFilters/4/Sort"_s, u"biggest"_s); // no such order: none
         }
         loaded.load();
-        QCOMPARE(loaded.quickFilters.size(), 5);
+        QCOMPARE(loaded.quickFilters.size(), 6);
+        QCOMPARE(loaded.quickFilters.last().name, u"第六个"_s);
+        QVERIFY(loaded.quickFilters.last().keyword.isEmpty()); // fd is reserved for folders-only search
         QCOMPARE(loaded.quickFilters[1].sort, u"newest"_s);
         QVERIFY(loaded.quickFilters[3].sort.isEmpty());
         QVERIFY(loaded.quickFilters[0].sort.isEmpty());
         QCOMPARE(loaded.fileTypes.value(0).keyword, u"doc"_s);
         QCOMPARE(loaded.quickFilters[0].keyword, u"nobin"_s);
-        for (int i = 1; i < 5; ++i)
+        for (int i = 1; i < loaded.quickFilters.size(); ++i)
             QVERIFY2(loaded.quickFilters[i].keyword.isEmpty(), qPrintable(loaded.quickFilters[i].name));
         loaded.save(); // one with a keyword is written with it, and read back so
         ws::Settings again;
@@ -2309,7 +2324,7 @@ private slots:
         fresh.load();
         QVERIFY(fresh.dialogBar);
         QVERIFY(fresh.dialogBarSuggestions); // listed as it is clicked into (GitHub #417: can be turned off)
-        QVERIFY(!fresh.dialogBarFolderOnly && !fresh.dialogBarFolderFirst); // the whole PC (GitHub #507)
+        QVERIFY(!fresh.dialogBarFolderOnly && fresh.dialogBarFolderFirst); // Explorer-style current-folder priority
         QCOMPARE(fresh.folderMenu, u"auto"_s);
         QVERIFY(fresh.explorerTyping);
         QVERIFY(fresh.dialogJump);
@@ -2340,7 +2355,7 @@ private slots:
         upgraded.load();
         QVERIFY(upgraded.dialogBar);
         QVERIFY(upgraded.dialogBarSuggestions); // as before the key
-        QVERIFY(!upgraded.dialogBarFolderFirst); // 0.52.0 had it first with no key: the whole PC again
+        QVERIFY(upgraded.dialogBarFolderFirst); // an older profile with no choice gets the Explorer-style default
         QCOMPARE(upgraded.folderMenu, u"auto"_s);
         QVERIFY(!upgraded.explorerTyping); // an upgrade changes nothing
         QVERIFY(!upgraded.pasteFileEnabled); // new: off, as 截图 is

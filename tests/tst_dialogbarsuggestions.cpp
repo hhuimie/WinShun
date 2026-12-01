@@ -143,9 +143,8 @@ private slots:
         QVERIFY(!canAskSuggestions(one, false, true, u""_s));
     }
 
-    // GitHub #507: the bar searches the whole PC unless 当前文件夹优先 or
-    // 只搜当前文件夹 was chosen; a dialog on This PC (no folder) the whole PC
-    // whatever was chosen.
+    // The Explorer-style default is 当前文件夹优先; the whole PC remains
+    // available, and a dialog on This PC (no folder) necessarily searches all.
     void searchLooksEverywhereUnlessAsked()
     {
         const QString folder = u"C:\\Users\\me\\jpegview"_s;

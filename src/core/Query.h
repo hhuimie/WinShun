@@ -21,8 +21,8 @@
 
 namespace ws {
 
-// A :keyword or keyword: token anywhere outside quotes. Unknown keywords,
-// drive letters and quoted tokens remain ordinary words (GitHub #119).
+// A :keyword or keyword: token anywhere outside quotes. `fd` also means
+// folders; unknown keywords, drive letters and quoted tokens remain words.
 struct FileTypeQuery {
     QString words;
     std::optional<int> type; // -2: folders; otherwise an index in FileTypes

@@ -2005,6 +2005,7 @@ target_compile_definitions(tst_plugin PRIVATE
 add_dependencies(tst_plugin WinShunPluginHost plugin_fake)
 
 add_test(NAME tst_core COMMAND tst_core)
+add_test(NAME tst_dialogbar_folder_search COMMAND tst_core dialogBarSearchesTheDialogsFolderFirst -o -,txt)
 add_test(NAME tst_service COMMAND tst_service)
 add_test(NAME tst_keylistener COMMAND tst_keylistener)
 add_test(NAME tst_clipboard COMMAND tst_clipboard)
@@ -2089,7 +2090,7 @@ add_test(NAME tst_clipselect COMMAND tst_clipselect)
 set_tests_properties(tst_clipselect PROPERTIES
     ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
 # Let ctest find the Qt DLLs without a deploy step.
-set_tests_properties(tst_core tst_service tst_keylistener tst_clipboard tst_favorites tst_backup tst_color tst_elide tst_savedfile tst_savedue tst_placement tst_dragout tst_siteicon tst_ocr tst_tools tst_semantic tst_mcp tst_cli tst_plugin PROPERTIES
+set_tests_properties(tst_core tst_dialogbar_folder_search tst_service tst_keylistener tst_clipboard tst_favorites tst_backup tst_color tst_elide tst_savedfile tst_savedue tst_placement tst_dragout tst_siteicon tst_ocr tst_tools tst_semantic tst_mcp tst_cli tst_plugin PROPERTIES
     ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
 
 # The in-app update (Updater): the update service's answer, downloads from

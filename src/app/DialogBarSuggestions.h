@@ -100,8 +100,8 @@ struct SuggestionList {
 }
 
 // Where the bar's search looks (Request::currentFolder, currentFolderOnly):
-// the whole PC as anywhere unless chosen otherwise (GitHub #507), the
-// dialog's folder first (`folderFirst`, 当前文件夹优先) or that folder alone
+// the dialog's folder first by default (`folderFirst`, 当前文件夹优先), the
+// whole PC as anywhere when disabled, or that folder alone
 // (`folderOnly`, #286). A dialog nowhere on a disk (This PC, a library:
 // `dialogFolder` empty) has the whole PC searched whatever was chosen.
 struct SearchScope {
