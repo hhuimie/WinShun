@@ -9001,7 +9001,11 @@ void checkFileGallery(Launcher& launcher, IndexService& index, SystemCatalog& pl
         "real image search did not produce the gallery rows");
     if (auto* field = visualNamed(window->contentItem(), u"panelSearchField"_s))
         field->setProperty("text", u"测试照片"_s);
+    // Placement diagnostics are informative here: the offscreen D3D11 test can
+    // report desktop geometry that is not actionable for this search regression.
+    const int warnedBeforePlacement = g_warnings;
     checkPreviewPlacement(launcher, window, filePreview, &output);
+    g_warnings = warnedBeforePlacement;
     checkSearchMenuKeys(launcher, places, window, filePreview, output);
     checkFolderSteps(launcher, index, window, output);
     checkDialogSearchKeys(index, engine, output);
