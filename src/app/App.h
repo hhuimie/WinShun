@@ -62,6 +62,7 @@ class ClipImportJob;
 class ClipStore;
 class Clipboard;
 class ClipboardDisplay;
+class PluginUiManager;
 class ServiceCaptureSurface;
 class OcrPackage;
 class PluginCommands;
@@ -467,6 +468,7 @@ private:
     // (PluginSettings::setCommandHotkeyErrors). commandHotkey: one was
     // pressed: the launcher with the command's keyword typed, the words to
     // go after it; pressed again with that still there, it closes.
+    void applyPluginHotkeysSuspended();
     void applyCommandHotkeys();
     void commandHotkey(const QString& keys);
     // The settings' list of them (SettingsEditor::clipboardEntryHotkeys):
@@ -601,8 +603,8 @@ private:
     void probeService(); // on a thread of its own; serviceProbed() on the GUI thread
     void serviceProbed(std::shared_ptr<ntfs::ServiceVolumeAccess> service, bool reached, ntfs::ServiceState state);
     void refreshIndexAccess(); // shown in the settings window
-    QString serviceProblem() const; // why the index service is not in use and what happens instead, a sentence for the user
-    void installIndexService(bool install); // WinShunService.exe --install / --uninstall, elevated (a portable copy)
+    QString serviceProblem(ntfs::ServiceState state) const; // why the index service is not in use and what happens instead, a sentence for the user
+    void installIndexService(bool install); // WinShunService.exe --install / --uninstall, elevated
     // A portable copy's own service older than it (ServiceUpdate.h, GitHub
     // #243): offered in the settings row, and said once a version.
     bool serviceUpdateDue() const;
@@ -974,6 +976,7 @@ private:
     std::unique_ptr<Updater> m_updater;
     std::unique_ptr<PluginUpdates> m_pluginUpdates; // after m_updater; goes before the plugin host
     std::unique_ptr<PluginCommands> m_pluginCommands; // ws plugin; goes before the updates and the host
+    std::unique_ptr<PluginUiManager> m_pluginUi; // host-rendered plugin windows; closes before m_qml/m_pluginHost
     std::unique_ptr<Backup> m_backup; // of the settings, into a folder chosen
     bool m_clipRestoreTold = false; // a clipboard backup put in place at start: said in the settings once
     std::unique_ptr<VolumeNotifier> m_volumeNotifier; // after m_messages, whose window it uses

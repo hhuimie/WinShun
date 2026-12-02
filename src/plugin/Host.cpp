@@ -327,6 +327,7 @@ struct Host::Plugin {
     bool elevated = false; // the resident process is the elevated runner's
     bool inProcess = false; // it runs inside the runner (pid: the runner's)
     std::optional<Host::Report> report; // winshun/status: how its work stands, while the process runs
+    QElapsedTimer lastUserTrigger; // monotonic: last explicit user interaction for foreground gating
 };
 
 static bool processElevated()
@@ -457,10 +458,13 @@ void Host::stop(const QString& id)
 
 void Host::reload(const QString& id)
 {
+    bool shouldStart = false;
     if (const auto it = m_plugins.find(id); it != m_plugins.end()) {
         Plugin& p = *it->second;
         const bool running = p.phase == Plugin::Phase::Starting || p.phase == Plugin::Phase::Ready;
+        shouldStart = running || p.phase == Plugin::Phase::Backoff || p.disabledByCrashes;
         p.disabledByCrashes = false;
+        p.startFailed = false;
         p.crashTimes.clear();
         p.backoffStep = 0;
         p.error.clear();
@@ -469,6 +473,18 @@ void Host::reload(const QString& id)
     }
     log(u"%1: 重新加载"_s.arg(id));
     m_catalog.scan();
+    if (!m_shuttingDown && m_catalog.enabled(id)) {
+        if (const Entry* e = entry(id); e && e->manifest->resident()) {
+            const bool eager = e->manifest->runtime->start == StartWhen::Eager;
+            if (shouldStart || eager) {
+                Plugin& p = plugin(id);
+                if (p.phase == Plugin::Phase::Stopped)
+                    startResident(p);
+                else if (p.phase == Plugin::Phase::ShuttingDown)
+                    p.restartWhenGone = true;
+            }
+        }
+    }
     emit stateChanged(id);
 }
 
@@ -586,7 +602,7 @@ Host::Plugin& Host::plugin(const QString& id)
         });
         connect(&raw->idle, &QTimer::timeout, this, [this, raw] {
             if (raw->phase == Plugin::Phase::Ready && !raw->inflight && raw->actions.empty()
-                && (!raw->session || raw->session->pending() == 0)) {
+                && (!raw->session || raw->session->pending() == 0) && !hasHostWindow(raw->id)) {
                 log(u"%1: 空闲，退出"_s.arg(raw->id));
                 stopResident(*raw, false);
             } else if (raw->phase == Plugin::Phase::Ready)
@@ -623,8 +639,10 @@ void Host::setEnabled(const QString& id, bool on)
     if (on) {
         Plugin& p = plugin(id);
         p.disabledByCrashes = false;
+        p.startFailed = false;
         p.crashTimes.clear();
         p.backoffStep = 0;
+        p.error.clear();
         const Entry* e = entry(id);
         if (p.phase == Plugin::Phase::ShuttingDown && e && e->manifest && e->manifest->resident()
             && e->manifest->runtime->start == StartWhen::Eager)
@@ -681,8 +699,11 @@ bool Host::request(const QString& id, const QString& method, const QJsonObject& 
         return false;
     }
     touch(*p);
-    if (foreground && p->pid)
-        ::AllowSetForegroundWindow(p->pid);
+    if (foreground) {
+        p->lastUserTrigger.restart();
+        if (p->pid)
+            ::AllowSetForegroundWindow(p->pid);
+    }
     // Answered or timed out, whichever is first; the other finds it taken.
     auto pending = std::make_shared<Reply>(std::move(reply));
     const std::uint64_t instance = p->instance;
@@ -725,7 +746,7 @@ bool Host::requestSettings(const QString& id, SettingsReply reply)
     Plugin& p = plugin(id);
     if (p.disabledByCrashes) {
         if (reply)
-            reply(false, u"插件连续崩溃，已停用"_s);
+            reply(false, disabledReason(p));
         return false;
     }
     p.settingsPending.push_back(std::move(reply));
@@ -742,8 +763,11 @@ bool Host::notify(const QString& id, const QString& method, const QJsonObject& p
     if (it == m_plugins.end() || it->second->phase != Plugin::Phase::Ready || !it->second->session)
         return false;
     touch(*it->second);
-    if (foreground && it->second->pid)
-        ::AllowSetForegroundWindow(it->second->pid);
+    if (foreground) {
+        it->second->lastUserTrigger.restart();
+        if (it->second->pid)
+            ::AllowSetForegroundWindow(it->second->pid);
+    }
     it->second->session->notify(method, params);
     return true;
 }
@@ -773,6 +797,7 @@ void Host::sendSettings(Plugin& p)
     const int timeoutMs = e->manifest->runtime->timeoutMs;
     auto replies = std::exchange(p.settingsPending, {});
     touch(p);
+    p.lastUserTrigger.restart();
     if (p.pid)
         ::AllowSetForegroundWindow(p.pid);
     const std::uint64_t instance = p.instance;
@@ -896,6 +921,18 @@ void Host::touch(Plugin& p)
 
 // ---- the runner ---------------------------------------------------------------
 
+static QString runnerTokenSummary(const QJsonObject& facts)
+{
+    QStringList parts;
+    if (const QJsonValue integrity = facts.value(u"integrity"_s); integrity.isDouble())
+        parts << u"完整性 %1"_s.arg(static_cast<quint32>(integrity.toDouble()));
+    if (const QString admins = facts.value(u"admins"_s).toString(); !admins.isEmpty())
+        parts << u"管理员组 %1"_s.arg(admins);
+    if (facts.contains(u"elevated"_s))
+        parts << (facts.value(u"elevated"_s).toBool() ? u"提权"_s : u"未提权"_s);
+    return parts.isEmpty() ? QString() : u"，"_s + parts.join(u"，"_s);
+}
+
 bool Host::ensureRunner()
 {
     if (m_runner && m_runner->running())
@@ -906,7 +943,9 @@ bool Host::ensureRunner()
         m_runner = std::make_unique<Runner>(m_options.runnerExe, this);
         connect(m_runner.get(), &Runner::ready, this, [this] {
             m_runnerRestarts = 0;
-            log(u"runner 就绪（pid %1，令牌来源 %2）"_s.arg(m_runner->pid()).arg(static_cast<int>(m_runner->tokenSource())));
+            log(u"runner 就绪（pid %1，令牌来源 %2%3）"_s.arg(m_runner->pid())
+                    .arg(static_cast<int>(m_runner->tokenSource()))
+                    .arg(runnerTokenSummary(m_runner->facts())));
             // Back after a crash: whatever waited for it goes on now.
             for (auto& [id, p] : m_plugins) {
                 const Entry* e = entry(id);
@@ -986,7 +1025,9 @@ bool Host::ensureElevatedRunner()
     if (!m_elevatedRunner) {
         m_elevatedRunner = std::make_unique<Runner>(m_options.runnerExe, true, kElevatedInstances, this);
         connect(m_elevatedRunner.get(), &Runner::ready, this, [this] {
-            log(u"管理员 runner 就绪（pid %1，令牌来源 %2）"_s.arg(m_elevatedRunner->pid()).arg(static_cast<int>(m_elevatedRunner->tokenSource())));
+            log(u"管理员 runner 就绪（pid %1，令牌来源 %2%3）"_s.arg(m_elevatedRunner->pid())
+                    .arg(static_cast<int>(m_elevatedRunner->tokenSource()))
+                    .arg(runnerTokenSummary(m_elevatedRunner->facts())));
         });
         connect(m_elevatedRunner.get(), &Runner::exited, this, &Host::onElevatedRunnerExited);
         connectRunner(m_elevatedRunner.get());
@@ -1247,6 +1288,7 @@ void Host::statusAction(const QString& pluginId, const QString& actionId)
             return;
     }
     touch(p);
+    p.lastUserTrigger.restart();
     const QJsonObject params {{u"command"_s, QString()}, {u"action"_s, actionId}, {u"trigger"_s, u"status"_s},
         {u"item"_s, QJsonObject()}, {u"text"_s, QString()}};
     p.session->request(u"action"_s, params, [this, pluginId](const jsonrpc::Message& response) {
@@ -1429,7 +1471,7 @@ void Host::evictIfCrowded(const QString& starting)
                 continue;
             ++running;
             if (id == starting || p->inflight || !p->actions.empty() || !p->settingsPending.empty()
-                || (p->session && p->session->pending() > 0))
+                || (p->session && p->session->pending() > 0) || hasHostWindow(id))
                 continue;
             const Entry* e = entry(id);
             if (e && e->manifest->runtime && e->manifest->runtime->start == StartWhen::Eager)
@@ -1559,10 +1601,13 @@ void Host::onStarted(std::uint64_t instance, quint32 pid)
     const bool hostHotkeys = std::ranges::any_of(m_appTools, [](const AppTool& tool) {
         return tool.name == u"register_hotkeys" && bool(tool.run);
     });
+    const bool hostUi = std::ranges::any_of(m_appTools, [](const AppTool& tool) {
+        return tool.name == u"ui_open" && bool(tool.run);
+    });
     const QJsonObject params {{u"protocolVersion"_s, QString::fromLatin1(kProtocolVersion)}, {u"winshun"_s, m_options.version},
-        {u"capabilities"_s, QJsonObject {{u"hostHotkeys"_s, hostHotkeys}, {u"details"_s, true}, {u"settingsLinks"_s, true},
-                                          {u"statusLinks"_s, true}, {u"statusCards"_s, true}, {u"statusCopy"_s, true},
-                                          {u"statusChoiceAction"_s, true}}},
+        {u"capabilities"_s, QJsonObject {{u"hostHotkeys"_s, hostHotkeys}, {u"hostUi"_s, hostUi}, {u"details"_s, true},
+                                          {u"settingsLinks"_s, true}, {u"statusLinks"_s, true}, {u"statusCards"_s, true},
+                                          {u"statusCopy"_s, true}, {u"statusChoiceAction"_s, true}}},
         {u"pluginDir"_s, e->dir}, {u"dataDir"_s, dataDirFor(*e)}, {u"locale"_s, m_options.locale}, {u"theme"_s, m_options.theme},
         {u"appearance"_s, m_options.appearance}, {u"settings"_s, pluginSettings(p.id)}};
     p.initAppearance = m_options.appearance;
@@ -1611,7 +1656,7 @@ void Host::onStarted(std::uint64_t instance, quint32 pid)
 void Host::sendOrHold(Plugin& p, const Pending& q)
 {
     if (p.disabledByCrashes) { // since its debounce started
-        emit queryFailed(q.queryId, p.id, u"插件连续崩溃，已停用"_s);
+        emit queryFailed(q.queryId, p.id, disabledReason(p));
         return;
     }
     if (p.phase == Plugin::Phase::Ready) {
@@ -1747,6 +1792,13 @@ void Host::stopResident(Plugin& p, bool restartAfter)
         stopInstance(instance);
 }
 
+QString Host::disabledReason(const Plugin& p)
+{
+    if (!p.startFailed)
+        return u"插件连续崩溃，已停用"_s;
+    return p.error.isEmpty() ? u"插件启动不了，已停用"_s : u"插件启动不了，已停用：%1"_s.arg(p.error);
+}
+
 void Host::crashed(Plugin& p, const QString& why)
 {
     p.error = why;
@@ -1756,13 +1808,15 @@ void Host::crashed(Plugin& p, const QString& why)
     if (p.crashTimes.size() >= kCrashesToDisable) {
         p.disabledByCrashes = true;
         p.phase = Plugin::Phase::Stopped;
-        log(u"%1: %2 分钟内崩溃 %3 次，已停用"_s.arg(p.id).arg(kCrashWindowMs / 60000).arg(p.crashTimes.size()));
+        const QString reason = disabledReason(p);
+        log(u"%1: %2 分钟内%3 %4 次，已停用"_s.arg(p.id).arg(kCrashWindowMs / 60000)
+                .arg(p.startFailed ? u"启动失败"_s : u"崩溃"_s).arg(p.crashTimes.size()));
         if (p.pending) {
-            emit queryFailed(p.pending->queryId, p.id, u"插件连续崩溃，已停用"_s);
+            emit queryFailed(p.pending->queryId, p.id, reason);
             p.pending.reset();
         }
-        failSettings(p, u"插件连续崩溃，已停用"_s);
-        failCommandCalls(p.id, u"插件连续崩溃，已停用"_s);
+        failSettings(p, reason);
+        failCommandCalls(p.id, reason);
         emit disabledAfterCrashes(p.id);
         emit stateChanged(p.id);
         return;
@@ -1785,8 +1839,10 @@ QString Host::refusedStartText(const QString& cause, const QString& program)
         return u"这个账户没有运行 %1 的权限（错误 5），插件文件夹的权限可能被改过"_s.arg(program);
     if (cause == u"imageRule")
         return u"%1 在网络位置上或带低完整性标记，严格沙箱的插件不能从这样的文件启动（错误 5）"_s.arg(program);
+    if (cause == u"deleting")
+        return u"%1 正在被删除或占用（错误 5），可能正在更新或被安全软件移除，稍后点重试启动"_s.arg(program);
     if (cause == u"blocked")
-        return u"Windows 拒绝运行 %1（错误 5），多半是安全软件拦下了：在安全软件里放行它，再把插件关掉重新打开"_s.arg(program);
+        return u"Windows 拒绝运行 %1（错误 5），多半是安全软件拦下了：在安全软件里放行它，再点重试启动"_s.arg(program);
     return {};
 }
 
@@ -2224,7 +2280,7 @@ void Host::action(std::uint64_t requestId, const QString& pluginId, const QStrin
     }
     Plugin& p = plugin(pluginId);
     if (p.disabledByCrashes) {
-        emit actionDone(requestId, pluginId, {}, false, u"插件已停用"_s);
+        emit actionDone(requestId, pluginId, {}, false, disabledReason(p));
         return;
     }
     Pending q;
@@ -2266,6 +2322,7 @@ void Host::action(std::uint64_t requestId, const QString& pluginId, const QStrin
         return;
     }
     touch(p);
+    p.lastUserTrigger.restart();
     // The user just chose it (Enter, a click on a row): the plugin may bring
     // a window of its own to the front, as for a menu's or showSettings.
     // Without this it depended on luck, Windows refusing a background
@@ -2322,7 +2379,7 @@ std::uint64_t Host::callCommand(const QString& pluginId, const QString& commandI
     }
     Plugin& p = plugin(pluginId);
     if (p.disabledByCrashes) {
-        reply(false, {}, u"插件连续崩溃，已停用"_s);
+        reply(false, {}, disabledReason(p));
         return id;
     }
     auto call = std::make_unique<CommandCall>();
@@ -2532,6 +2589,28 @@ void Host::shutdown(bool grace)
     failCommandCalls({}, u"Win顺 正在退出"_s);
 }
 
+bool Host::hasHostWindow(const QString& id) const
+{
+    return m_hasHostWindow && m_hasHostWindow(id);
+}
+
+void Host::noteUserTrigger(const QString& id)
+{
+    const auto it = m_plugins.find(id);
+    if (it == m_plugins.end())
+        return;
+    it->second->lastUserTrigger.restart();
+    touch(*it->second);
+}
+
+bool Host::userRecentlyTriggered(const QString& id, qint64 withinMs) const
+{
+    const auto it = m_plugins.find(id);
+    if (it == m_plugins.end())
+        return false;
+    return it->second->lastUserTrigger.isValid() && it->second->lastUserTrigger.elapsed() <= withinMs;
+}
+
 bool Host::quiet(const QString& id) const
 {
     const auto it = m_plugins.find(id);
@@ -2541,7 +2620,7 @@ bool Host::quiet(const QString& id) const
     const bool calls = std::ranges::any_of(m_commandCalls, [&id](const auto& call) { return call.second->pluginId == id; });
     return p.phase == Plugin::Phase::Ready && !p.inflight && !p.pending && !p.waiting && p.actions.empty() && p.toolCalls.empty()
         && p.settingsPending.empty() && p.settingsInFlight.empty() && p.runs.empty() && !(p.session && p.session->pending() > 0)
-        && !calls && !(p.report && p.report->tone == u"busy");
+        && !calls && !(p.report && p.report->tone == u"busy") && !hasHostWindow(id);
 }
 
 Host::State Host::state(const QString& id) const

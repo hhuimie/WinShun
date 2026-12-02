@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cmath>
 #include <future>
+#include <mutex>
 #include <thread>
 #include <vector>
 
@@ -28,8 +29,8 @@ constexpr UINT kRemove = WM_APP + 2;
 constexpr UINT kClear = WM_APP + 3;
 constexpr UINT kColour = WM_APP + 4; // wParam: 0xAARRGGBB
 constexpr UINT_PTR kTimer = 1;
-// What the events below do not tell (another window put above this one, the
-// monitor's scale changed, an event lost) is caught up with here.
+// What the events below do not tell (the monitor's scale changed, a non-focus
+// Z-order change, an event lost) is caught up with here.
 constexpr UINT kCheckMs = 250;
 
 // The events of a window's own thread that move the line: in front, moved or
@@ -59,21 +60,54 @@ std::optional<Outline> outlineFor(const Shape& shape) noexcept
         return std::nullopt;
     const RECT& f = shape.frame;
     const RECT& m = shape.monitor;
+    const float scale = shape.scale > 0 ? shape.scale : 1;
     // Full screen. A maximized window fills its monitor too where the taskbar
-    // hides itself: that one keeps its line.
+    // hides itself (rcWork equals rcMonitor, or leaves a 1-2 logical px reveal
+    // strip on Windows 10): that one keeps its line.
+    const int autoHideInset = std::max(2, static_cast<int>(std::lround(2.f * scale)));
+    const bool taskbarHidden = std::abs(shape.work.left - m.left) <= autoHideInset
+        && std::abs(shape.work.top - m.top) <= autoHideInset
+        && std::abs(shape.work.right - m.right) <= autoHideInset
+        && std::abs(shape.work.bottom - m.bottom) <= autoHideInset;
     if (f.left <= m.left && f.top <= m.top && f.right >= m.right && f.bottom >= m.bottom
-        && !(shape.maximized && ::EqualRect(&shape.work, &m)))
+        && !(shape.maximized && taskbarHidden))
         return std::nullopt;
     Outline outline;
-    outline.frame = f;
-    // Maximized, a window reaches past the work area by its frame (and by a
-    // pixel under the taskbar at some scales).
-    if (shape.maximized && !::IntersectRect(&outline.frame, &f, &shape.work))
-        return std::nullopt;
-    const float scale = shape.scale > 0 ? shape.scale : 1;
     outline.thickness = std::max(1, static_cast<int>(std::lround(kThickness * scale)));
+    if (shape.maximized) {
+        // Maximized, a window reaches past the work area by its frame (and by a
+        // pixel under the taskbar at some scales): stay inside the work area.
+        if (!::IntersectRect(&outline.frame, &f, &shape.work))
+            return std::nullopt;
+        outline.radius = 0;
+        return outline;
+    }
+
+    // Place the line just outside the window's visible edge so clicking the
+    // title bar (which momentarily raises the target to HWND_TOP) never covers
+    // the border and the line never eats into tabs, scrollbars, or buttons.
+    // Any edge flush with the work-area boundary stays inside `work` so it
+    // never clips off-screen, hides under the taskbar, or bleeds onto another
+    // monitor; edges already extending past `work` (straddling monitors or
+    // dragged off-screen) expand naturally.
+    const int t = outline.thickness;
+    const RECT& w = shape.work;
+    const auto expand = [&](LONG edge, LONG bound, bool high) -> LONG {
+        if (::IsRectEmpty(&w))
+            return high ? edge + t : edge - t;
+        if (!high)
+            return (edge >= bound && edge - t < bound) ? bound : edge - t;
+        return (edge <= bound && edge + t > bound) ? bound : edge + t;
+    };
+    outline.frame = {
+        expand(f.left, w.left, false),
+        expand(f.top, w.top, false),
+        expand(f.right, w.right, true),
+        expand(f.bottom, w.bottom, true),
+    };
+
     float radius = 0;
-    if (shape.roundsCorners && !shape.maximized) {
+    if (shape.roundsCorners) {
         switch (shape.corners) {
         case Corners::Default:
             radius = shape.framed ? kRadius : 0;
@@ -88,7 +122,10 @@ std::optional<Outline> outlineFor(const Shape& shape) noexcept
             break;
         }
     }
-    outline.radius = static_cast<int>(std::lround(radius * scale));
+    const int baseRadius = static_cast<int>(std::lround(radius * scale));
+    const bool expandedAll = outline.frame.left == f.left - t && outline.frame.top == f.top - t
+        && outline.frame.right == f.right + t && outline.frame.bottom == f.bottom + t;
+    outline.radius = baseRadius > 0 ? (expandedAll ? baseRadius + t : baseRadius) : 0;
     return outline;
 }
 
@@ -162,6 +199,22 @@ public:
             ::PostMessageW(m_control, message, wp, lp);
     }
 
+    HWND lastActive() const
+    {
+        HWND hwnd = nullptr;
+        DWORD pid = 0;
+        {
+            const std::lock_guard lock(m_lastMutex);
+            hwnd = m_lastActive;
+            pid = m_lastActivePid;
+        }
+        if (!hwnd || !::IsWindow(hwnd))
+            return nullptr;
+        DWORD nowPid = 0;
+        ::GetWindowThreadProcessId(hwnd, &nowPid);
+        return nowPid == pid ? hwnd : nullptr;
+    }
+
 private:
     struct Border {
         HWND target = nullptr;
@@ -195,10 +248,17 @@ private:
         } catch (...) {
             m_control = nullptr;
         }
-        ready.set_value();
-        if (!m_control)
-            return;
         t_self = this;
+        if (m_control) {
+            recordForeground(::GetForegroundWindow());
+            m_foregroundHook = ::SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, nullptr,
+                &Impl::foregroundEvent, 0, 0, WINEVENT_OUTOFCONTEXT);
+        }
+        ready.set_value();
+        if (!m_control) {
+            t_self = nullptr;
+            return;
+        }
         MSG msg;
         while (::GetMessageW(&msg, nullptr, 0, 0) > 0) {
             try {
@@ -207,11 +267,24 @@ private:
                 // A line not drawn; the next check may draw it.
             }
         }
+        cleanupThread();
         t_self = nullptr;
-        while (!m_borders.empty())
-            drop(m_borders.size() - 1);
         release(m_target);
         release(m_d2d);
+    }
+
+    void cleanupThread()
+    {
+        if (m_foregroundHook) {
+            ::UnhookWinEvent(m_foregroundHook);
+            m_foregroundHook = nullptr;
+        }
+        if (m_reorderHook) {
+            ::UnhookWinEvent(m_reorderHook);
+            m_reorderHook = nullptr;
+        }
+        while (!m_borders.empty())
+            drop(m_borders.size() - 1);
     }
 
     static LRESULT CALLBACK proc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp)
@@ -240,6 +313,7 @@ private:
                     self->check();
                 return 0;
             case WM_DESTROY:
+                self->cleanupThread();
                 ::KillTimer(hwnd, kTimer);
                 ::PostQuitMessage(0);
                 return 0;
@@ -256,6 +330,51 @@ private:
             t_self->changed(hwnd, false);
     }
 
+    static void CALLBACK foregroundEvent(HWINEVENTHOOK, DWORD, HWND hwnd, LONG, LONG, DWORD, DWORD)
+    {
+        if (!t_self)
+            return;
+        t_self->recordForeground(hwnd);
+        if (!t_self->m_borders.empty())
+            t_self->check();
+    }
+
+    // Top-level Z-order changes arrive on the desktop window with OBJID_CLIENT
+    // (including clicking the title bar of an already-active pinned window,
+    // which does not emit EVENT_SYSTEM_FOREGROUND). WINEVENT_SKIPOWNPROCESS
+    // ensures our own DeferWindowPos never loops back here.
+    static void CALLBACK reorderEvent(HWINEVENTHOOK, DWORD, HWND hwnd, LONG object, LONG child, DWORD, DWORD)
+    {
+        if (t_self && !t_self->m_borders.empty() && object == OBJID_CLIENT && child == CHILDID_SELF
+            && (!hwnd || hwnd == ::GetDesktopWindow()))
+            t_self->ensureZOrder();
+    }
+
+    void recordForeground(HWND front)
+    {
+        if (!front || !::IsWindow(front))
+            return; // brief null transition: keep previous window
+        const HWND root = ::GetAncestor(front, GA_ROOT);
+        if (!root || !::IsWindow(root))
+            return;
+        DWORD rootPid = 0;
+        ::GetWindowThreadProcessId(root, &rootPid);
+        if (rootPid == ::GetCurrentProcessId() || isTaskbar(root) || isWinShunTransient(root))
+            return; // taskbar/tray click or WinShun transient popup: remember the app behind it
+        if (const HWND target = resolveForeground(root, nullptr)) {
+            DWORD pid = 0;
+            ::GetWindowThreadProcessId(target, &pid);
+            const std::lock_guard lock(m_lastMutex);
+            m_lastActive = target;
+            m_lastActivePid = pid;
+            return;
+        }
+        // Explicitly focused the desktop, Start menu, Windows Search, etc.: clear.
+        const std::lock_guard lock(m_lastMutex);
+        m_lastActive = nullptr;
+        m_lastActivePid = 0;
+    }
+
     void add(HWND target)
     {
         if (!target || !::IsWindow(target))
@@ -267,17 +386,27 @@ private:
         Border border;
         border.target = target;
         const HINSTANCE instance = ::GetModuleHandleW(nullptr);
-        for (HWND& strip : border.strips)
+        for (HWND& strip : border.strips) {
             strip = ::CreateWindowExW(WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT, kStripClass,
                 L"", WS_POPUP, 0, 0, 0, 0, nullptr, nullptr, instance, nullptr);
+            if (strip) {
+                const BOOL yes = TRUE;
+                ::DwmSetWindowAttribute(strip, DWMWA_EXCLUDED_FROM_PEEK, &yes, sizeof yes);
+                ::DwmSetWindowAttribute(strip, DWMWA_TRANSITIONS_FORCEDISABLED, &yes, sizeof yes);
+            }
+        }
         DWORD process = 0;
         const DWORD thread = ::GetWindowThreadProcessId(target, &process);
         for (std::size_t i = 0; i < kEvents.size(); ++i)
             border.hooks[i] = ::SetWinEventHook(kEvents[i].first, kEvents[i].second, nullptr, &Impl::event, process, thread,
                 WINEVENT_OUTOFCONTEXT);
         m_borders.push_back(border);
-        if (m_borders.size() == 1)
+        if (m_borders.size() == 1) {
             ::SetTimer(m_control, kTimer, kCheckMs, nullptr);
+            if (!m_reorderHook)
+                m_reorderHook = ::SetWinEventHook(EVENT_OBJECT_REORDER, EVENT_OBJECT_REORDER, nullptr,
+                    &Impl::reorderEvent, 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+        }
         changed(target, false);
     }
 
@@ -293,8 +422,14 @@ private:
             if (strip)
                 ::DestroyWindow(strip);
         }
-        if (m_borders.empty())
-            ::KillTimer(m_control, kTimer);
+        if (m_borders.empty()) {
+            if (m_control && ::IsWindow(m_control))
+                ::KillTimer(m_control, kTimer);
+            if (m_reorderHook) {
+                ::UnhookWinEvent(m_reorderHook);
+                m_reorderHook = nullptr;
+            }
+        }
     }
 
     // The window's line as the window is now; gone with `gone`, or once the
@@ -313,6 +448,22 @@ private:
         for (std::size_t i = m_borders.size(); i-- > 0;) {
             if (!follow(m_borders[i]))
                 drop(i);
+        }
+    }
+
+    void ensureZOrder()
+    {
+        for (std::size_t i = m_borders.size(); i-- > 0;) {
+            Border& b = m_borders[i];
+            if (!b.visible || b.colour == 0)
+                continue;
+            if (!::IsWindow(b.target) || !pinned(b.target)) {
+                drop(i);
+                continue;
+            }
+            const std::array<RECT, 4> rects = stripsOf(b.drawn);
+            if (!inPlace(b, rects))
+                place(b, rects, true);
         }
     }
 
@@ -335,8 +486,15 @@ private:
             || height(border.drawn.frame) != height(outline->frame) || border.drawn.thickness != outline->thickness
             || border.drawn.radius != outline->radius;
         if (redraw) {
-            for (std::size_t i = 0; i < rects.size(); ++i)
-                draw(border.strips[i], rects[i], *outline);
+            bool allDrawn = true;
+            for (std::size_t i = 0; i < rects.size(); ++i) {
+                if (!::IsRectEmpty(&rects[i]) && !draw(border.strips[i], rects[i], *outline))
+                    allDrawn = false;
+            }
+            if (!allDrawn) {
+                border.colour = 0; // retry on the next check
+                return true;
+            }
         }
         if (redraw || !border.visible || !(border.drawn == *outline) || !inPlace(border, rects))
             place(border, rects);
@@ -351,44 +509,77 @@ private:
         return std::ranges::find(border.strips, hwnd) != border.strips.end();
     }
 
-    // Whether the pieces are right above their window, with nothing between.
+    // Whether the pieces are right above their window, with no visible window
+    // between. Hidden helper/toast windows in between are skipped so they do
+    // not cause useless repositioning every tick.
     static bool inPlace(const Border& border, const std::array<RECT, 4>& rects)
     {
         const auto wanted = std::ranges::count_if(rects, [](const RECT& r) { return !::IsRectEmpty(&r); });
         std::ptrdiff_t found = 0;
-        for (HWND above = ::GetWindow(border.target, GW_HWNDPREV); above && ours(border, above); above = ::GetWindow(above, GW_HWNDPREV)) {
-            if (::IsWindowVisible(above))
-                ++found;
+        for (HWND above = ::GetWindow(border.target, GW_HWNDPREV); above; above = ::GetWindow(above, GW_HWNDPREV)) {
+            if (!::IsWindowVisible(above))
+                continue;
+            if (!ours(border, above))
+                break;
+            ++found;
         }
         return found == wanted;
     }
 
-    // All four at once, right above the window: under whatever else is above
-    // it, another window on top that covers it included.
-    static void place(const Border& border, const std::array<RECT, 4>& rects)
+    // The first visible topmost window above `border.target` that is not one of
+    // this border's own strips.
+    static HWND visibleTopmostAbove(const Border& border)
     {
-        HWND above = ::GetWindow(border.target, GW_HWNDPREV);
-        while (above && ours(border, above))
-            above = ::GetWindow(above, GW_HWNDPREV);
-        const HWND after = above ? above : HWND_TOPMOST;
-        HDWP all = ::BeginDeferWindowPos(static_cast<int>(rects.size()));
+        for (HWND above = ::GetWindow(border.target, GW_HWNDPREV); above; above = ::GetWindow(above, GW_HWNDPREV)) {
+            if (ours(border, above) || !::IsWindowVisible(above) || !pinned(above))
+                continue;
+            return above;
+        }
+        return nullptr;
+    }
+
+    static bool placeAfter(const Border& border, const std::array<RECT, 4>& rects, HWND after, bool zOnly)
+    {
+        int count = 0;
+        for (const RECT& r : rects) {
+            if (!zOnly || !::IsRectEmpty(&r))
+                ++count;
+        }
+        if (count == 0)
+            return true;
+        HDWP all = ::BeginDeferWindowPos(count);
         for (std::size_t i = 0; all && i < rects.size(); ++i) {
             const RECT& r = rects[i];
-            if (::IsRectEmpty(&r))
-                all = ::DeferWindowPos(all, border.strips[i], nullptr, 0, 0, 0, 0,
-                    SWP_HIDEWINDOW | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
-            else
-                all = ::DeferWindowPos(all, border.strips[i], after, r.left, r.top, width(r), height(r), SWP_SHOWWINDOW | SWP_NOACTIVATE);
+            if (::IsRectEmpty(&r)) {
+                if (!zOnly)
+                    all = ::DeferWindowPos(all, border.strips[i], nullptr, 0, 0, 0, 0,
+                        SWP_HIDEWINDOW | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+            } else if (zOnly) {
+                all = ::DeferWindowPos(all, border.strips[i], after, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            } else {
+                all = ::DeferWindowPos(all, border.strips[i], after, r.left, r.top, width(r), height(r),
+                    SWP_SHOWWINDOW | SWP_NOACTIVATE);
+            }
         }
-        if (all)
-            ::EndDeferWindowPos(all);
+        return all && ::EndDeferWindowPos(all) != FALSE;
+    }
+
+    // All four at once, right above the window: under whatever visible topmost
+    // window is above it. Falls back to HWND_TOPMOST if `above` closed or lives
+    // in a higher Z-band that rejects DeferWindowPos.
+    static void place(const Border& border, const std::array<RECT, 4>& rects, bool zOnly = false)
+    {
+        const HWND above = visibleTopmostAbove(border);
+        if (above && placeAfter(border, rects, above, zOnly))
+            return;
+        placeAfter(border, rects, HWND_TOPMOST, zOnly);
     }
 
     // One piece: the part of the whole line that falls in `rect`.
-    void draw(HWND strip, const RECT& rect, const Outline& outline)
+    bool draw(HWND strip, const RECT& rect, const Outline& outline)
     {
         if (!strip || ::IsRectEmpty(&rect))
-            return;
+            return true;
         const int wide = width(rect);
         const int tall = height(rect);
         BITMAPINFO info {};
@@ -401,6 +592,7 @@ private:
         void* bits = nullptr;
         const HDC dc = ::CreateCompatibleDC(nullptr);
         const HBITMAP bitmap = dc ? ::CreateDIBSection(dc, &info, DIB_RGB_COLORS, &bits, nullptr, 0) : nullptr;
+        bool ok = false;
         if (dc && bitmap) {
             const HGDIOBJ old = ::SelectObject(dc, bitmap);
             if (!m_target) {
@@ -437,10 +629,12 @@ private:
                     SIZE size {wide, tall};
                     POINT source {0, 0};
                     BLENDFUNCTION blend {AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
-                    ::UpdateLayeredWindow(strip, nullptr, &position, &size, dc, &source, 0, &blend, ULW_ALPHA);
+                    ok = ::UpdateLayeredWindow(strip, nullptr, &position, &size, dc, &source, 0, &blend, ULW_ALPHA) != FALSE;
                 } else {
                     release(m_target); // made anew next time
                 }
+            } else {
+                release(m_target); // recover from BindDC / display-change failure
             }
             release(brush);
             ::SelectObject(dc, old);
@@ -449,13 +643,19 @@ private:
             ::DeleteObject(bitmap);
         if (dc)
             ::DeleteDC(dc);
+        return ok;
     }
 
     static inline thread_local Impl* t_self = nullptr; // for the event callback
 
     std::thread m_thread;
     HWND m_control = nullptr;
+    mutable std::mutex m_lastMutex;
+    HWND m_lastActive = nullptr;
+    DWORD m_lastActivePid = 0;
     // The window thread's.
+    HWINEVENTHOOK m_foregroundHook = nullptr;
+    HWINEVENTHOOK m_reorderHook = nullptr;
     ID2D1Factory* m_d2d = nullptr;
     ID2D1DCRenderTarget* m_target = nullptr;
     std::vector<Border> m_borders;
@@ -483,6 +683,11 @@ void Borders::remove(HWND window)
 void Borders::clear()
 {
     m_impl->post(kClear);
+}
+
+HWND Borders::lastActive() const
+{
+    return m_impl->lastActive();
 }
 
 } // namespace topmost

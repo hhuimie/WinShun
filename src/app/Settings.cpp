@@ -1356,6 +1356,7 @@ void Settings::load()
     indexFoldersChosen = s.contains(u"Index/Folders"_s);
     indexFolders = indexFoldersChosen ? s.value(u"Index/Folders"_s).value<QStringList>() : d.indexFolders;
     folderVerifyHours = std::clamp(readOrDefault(s, u"Index/FolderVerifyHours"_s, d.folderVerifyHours), 0, 24 * 7);
+    followIndexedLinks = readOrDefault(s, u"Index/FollowIndexedLinks"_s, d.followIndexedLinks);
     folderHintDismissed = readOrDefault(s, u"Index/FolderHintDismissed"_s, d.folderHintDismissed);
 
     contentSearch = readOrDefault(s, u"Content/Enabled"_s, d.contentSearch);
@@ -1458,6 +1459,22 @@ void Settings::load()
     clipboardQuickPaste = readOrDefault(s, u"Clipboard/QuickPaste"_s, d.clipboardQuickPaste).trimmed().toLower();
     if (clipboardQuickPaste != u"ctrl" && clipboardQuickPaste != u"alt")
         clipboardQuickPaste = d.clipboardQuickPaste;
+    // Customizable keys inside the clipboard panel (#530): missing -> default,
+    // empty -> none, invalid or clashing -> default (or none if taken too).
+    for (const clipkeys::ActionInfo& a : clipkeys::kActions)
+        clipboardKeys.set(a.action, {});
+    for (const clipkeys::ActionInfo& a : clipkeys::kActions) {
+        const QString name = u"Clipboard/Keys/"_s + QLatin1StringView(a.id);
+        QKeyCombination key = a.key;
+        if (s.contains(name)) {
+            const QVariant raw = s.value(name);
+            const QString text = raw.metaType().id() == QMetaType::QStringList ? raw.toStringList().join(u',') : raw.toString();
+            key = ClipboardKeys::parse(text).value_or(a.key);
+        }
+        if (clipboardKeys.problem(a.action, key, clipboardNumberKeys))
+            key = clipboardKeys.problem(a.action, a.key, clipboardNumberKeys) ? QKeyCombination() : a.key;
+        clipboardKeys.set(a.action, key);
+    }
 
     taskbarWinS = readOrDefault(s, u"Taskbar/WinS"_s, d.taskbarWinS);
     taskbarStartTyping = readOrDefault(s, u"Taskbar/StartMenuTyping"_s, d.taskbarStartTyping);
@@ -1795,6 +1812,7 @@ void Settings::writeTo(QSettings& s) const
     else
         s.remove(u"Index/Folders"_s);
     s.setValue(u"Index/FolderVerifyHours"_s, folderVerifyHours);
+    s.setValue(u"Index/FollowIndexedLinks"_s, followIndexedLinks);
     s.setValue(u"Index/FolderHintDismissed"_s, folderHintDismissed);
     s.setValue(u"Index/Folder"_s, indexFolder);
     s.setValue(u"Content/Enabled"_s, contentSearch);
@@ -1838,6 +1856,13 @@ void Settings::writeTo(QSettings& s) const
     s.setValue(u"Clipboard/ExcludedApps"_s, clipboardExcludedApps);
     s.setValue(u"Clipboard/NumberKeys"_s, clipboardNumberKeys);
     s.setValue(u"Clipboard/QuickPaste"_s, clipboardQuickPaste);
+    for (const clipkeys::ActionInfo& a : clipkeys::kActions) {
+        const QString name = u"Clipboard/Keys/"_s + QLatin1StringView(a.id);
+        if (clipboardKeys.key(a.action) == a.key)
+            s.remove(name);
+        else
+            s.setValue(name, clipboardKeys.portable(a.action));
+    }
     s.setValue(u"Taskbar/WinS"_s, taskbarWinS);
     s.setValue(u"Taskbar/StartMenuTyping"_s, taskbarStartTyping);
     s.setValue(u"Taskbar/SearchBox"_s, taskbarSearchBox);

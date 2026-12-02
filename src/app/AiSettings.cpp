@@ -225,7 +225,7 @@ std::vector<Entry> buildCatalog()
 
     // ---- 系统整合: 任务栏 ----
     add(boolean({"Taskbar/SearchBox", QT_TRANSLATE_NOOP("AiSettings", "在任务栏使用 Win顺"), "taskbar", 0,
-                    "Shows Win顺's own search box on the taskbar (Windows 11 only), in the place of Windows' search."},
+                    "Shows Win顺's own search box on the taskbar (Windows 10 1809+ and Windows 11), alongside or in the place of Windows' search."},
         &Settings::taskbarSearchBox));
     add(choice({"Taskbar/SearchBoxStyle", QT_TRANSLATE_NOOP("AiSettings", "搜索框样式"), "taskbar", 0,
                    "The widest form the taskbar search box takes."},
@@ -629,6 +629,9 @@ std::vector<Entry> buildCatalog()
     add(integer({"Index/FolderVerifyHours", QT_TRANSLATE_NOOP("AiSettings", "定时核对"), "scope", 0,
                     "Hours between two walks of each chosen folder (Index/Folders), done once the user has been away from the PC for a while; a folder whose walk took long waits longer. 0: only when Win顺 starts."},
         &Settings::folderVerifyHours, 1, 24 * 7, QT_TRANSLATE_NOOP("AiSettings", "只在启动时"), "only when Win顺 starts"));
+    add(boolean({"Index/FollowIndexedLinks", QT_TRANSLATE_NOOP("AiSettings", "自动收录指向已索引磁盘的目录链接"), "scope", 0,
+                    "When on, directory junctions and symbolic links (mklink) pointing to folders on already-indexed disks are also indexed under their link paths (excluding system/hidden links, loops, whole-disk links, and tool folders). Off by default so files appear once at their real path; links to unindexed drives/volumes/shares and folders explicitly added to Index/Folders are still indexed."},
+        &Settings::followIndexedLinks));
     add(list({"Index/ExcludedPaths", QT_TRANSLATE_NOOP("AiSettings", "不搜索的文件夹"), "scope", 0,
                  "Folders (full paths like D:\\Games) that are left out of the index: nothing in them is found. Taking one out makes its files searchable again, so that asks the user every time."},
         &Settings::excludedPaths, ListKind::Folders, Widens::Shrink));

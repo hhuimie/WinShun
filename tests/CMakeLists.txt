@@ -162,12 +162,26 @@ add_test(NAME tst_appvisibility COMMAND $<TARGET_FILE:WinShun>
     --preview-settings "${CMAKE_CURRENT_BINARY_DIR}/app-visibility" --app-visibility --renderer d3d11)
 set_tests_properties(tst_appvisibility PROPERTIES RUN_SERIAL TRUE TIMEOUT 90
     ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
+add_test(NAME tst_settingsindexservice COMMAND $<TARGET_FILE:WinShun>
+    --preview-settings "${CMAKE_CURRENT_BINARY_DIR}/settings-index-service" --service-blocked --renderer d3d11)
+add_test(NAME tst_settingsindexservice_scaled COMMAND $<TARGET_FILE:WinShun>
+    --preview-settings "${CMAKE_CURRENT_BINARY_DIR}/settings-index-service-scaled" --service-blocked
+    --renderer d3d11 --scale 1.75 --dark --english --compact)
+set_tests_properties(tst_settingsindexservice tst_settingsindexservice_scaled PROPERTIES RUN_SERIAL TRUE TIMEOUT 90
+    ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
 add_test(NAME tst_favoriteslocations COMMAND $<TARGET_FILE:WinShun>
     --preview-settings "${CMAKE_CURRENT_BINARY_DIR}/favorite-system-locations" --favorite-system-locations --renderer d3d11)
 add_test(NAME tst_favoriteslocations_scaled COMMAND $<TARGET_FILE:WinShun>
     --preview-settings "${CMAKE_CURRENT_BINARY_DIR}/favorite-system-locations-scaled" --favorite-system-locations
     --renderer d3d11 --scale 1.75 --dark --english)
 set_tests_properties(tst_favoriteslocations tst_favoriteslocations_scaled PROPERTIES RUN_SERIAL TRUE TIMEOUT 90
+    ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
+add_test(NAME tst_favoriteappspicker COMMAND $<TARGET_FILE:WinShun>
+    --preview-settings "${CMAKE_CURRENT_BINARY_DIR}/favorite-apps-picker" --favorite-apps-picker --renderer d3d11)
+add_test(NAME tst_favoriteappspicker_scaled COMMAND $<TARGET_FILE:WinShun>
+    --preview-settings "${CMAKE_CURRENT_BINARY_DIR}/favorite-apps-picker-scaled" --favorite-apps-picker
+    --renderer d3d11 --scale 1.75 --dark --english)
+set_tests_properties(tst_favoriteappspicker tst_favoriteappspicker_scaled PROPERTIES RUN_SERIAL TRUE TIMEOUT 90
     ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
 add_test(NAME tst_searchfavoritesmenu COMMAND $<TARGET_FILE:WinShun>
     --preview-results "${CMAKE_CURRENT_BINARY_DIR}/search-favorites-menu" --search-favorites-menu --renderer d3d11)
@@ -918,10 +932,12 @@ set_tests_properties(tst_localcontentfolders_ui tst_localcontentfolders_ui_scale
 
 # The screenshot plugin's settings, capture.ini (src/capture-plugin/CaptureSettings).
 qt_add_executable(tst_capturesettings tst_capturesettings.cpp
-    ${PROJECT_SOURCE_DIR}/src/capture-plugin/CaptureSettings.cpp ${PROJECT_SOURCE_DIR}/src/app/platform/IniStore.cpp
+    ${PROJECT_SOURCE_DIR}/src/capture-plugin/CaptureSettings.cpp
+    ${PROJECT_SOURCE_DIR}/src/capture-plugin/OcrBubbleWatch.cpp
+    ${PROJECT_SOURCE_DIR}/src/app/platform/IniStore.cpp
     ${PROJECT_SOURCE_DIR}/src/capture/PinGroups.cpp)
 target_include_directories(tst_capturesettings PRIVATE ${PROJECT_SOURCE_DIR}/src/capture-plugin ${PROJECT_SOURCE_DIR}/src/capture ${PROJECT_SOURCE_DIR}/src/app ${PROJECT_SOURCE_DIR}/src/core)
-target_link_libraries(tst_capturesettings PRIVATE winshun_options Qt6::Gui Qt6::Qml Qt6::Test)
+target_link_libraries(tst_capturesettings PRIVATE winshun_options Qt6::Gui Qt6::Qml Qt6::Test user32)
 set_target_properties(tst_capturesettings PROPERTIES WIN32_EXECUTABLE FALSE QT_QML_MODULE_NO_IMPORT_SCAN TRUE)
 add_test(NAME tst_capturesettings COMMAND tst_capturesettings)
 set_tests_properties(tst_capturesettings PROPERTIES
@@ -1842,9 +1858,12 @@ set_tests_properties(tst_expander PROPERTIES
 # itself and the line's pieces, on windows of the test's own.
 qt_add_executable(tst_topmost tst_topmost.cpp
     ${PROJECT_SOURCE_DIR}/src/topmost-plugin/Pins.cpp
-    ${PROJECT_SOURCE_DIR}/src/topmost-plugin/Border.cpp)
+    ${PROJECT_SOURCE_DIR}/src/topmost-plugin/Border.cpp
+    ${PROJECT_SOURCE_DIR}/src/topmost-plugin/Note.cpp)
 target_include_directories(tst_topmost PRIVATE ${PROJECT_SOURCE_DIR}/src/topmost-plugin)
-target_link_libraries(tst_topmost PRIVATE winshun_options Qt6::Test user32 gdi32 dwmapi d2d1 shcore)
+target_link_libraries(tst_topmost PRIVATE winshun_options Qt6::Test user32 gdi32 dwmapi d2d1 dwrite shcore advapi32)
+target_compile_definitions(tst_topmost PRIVATE WINSHUN_TOPMOST_EXE="$<TARGET_FILE:WinShunTopmost>")
+add_dependencies(tst_topmost WinShunTopmost)
 set_target_properties(tst_topmost PROPERTIES WIN32_EXECUTABLE FALSE)
 add_test(NAME tst_topmost COMMAND tst_topmost)
 set_tests_properties(tst_topmost PROPERTIES
@@ -2116,6 +2135,18 @@ add_test(NAME tst_updater COMMAND tst_updater)
 set_tests_properties(tst_updater PROPERTIES
     ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
 
+# The tray icon's update badge (platform/TrayBadge): red dot + transparent cutout across DPIs.
+qt_add_executable(tst_traybadge tst_traybadge.cpp
+    ${PROJECT_SOURCE_DIR}/src/app/platform/TrayBadge.cpp
+    ${PROJECT_SOURCE_DIR}/src/app/platform/MonoLogo.cpp)
+target_include_directories(tst_traybadge PRIVATE ${PROJECT_SOURCE_DIR}/src/app)
+target_compile_definitions(tst_traybadge PRIVATE WINSHUN_APP_ICO="${PROJECT_SOURCE_DIR}/resources/app.ico")
+target_link_libraries(tst_traybadge PRIVATE winshun_options Qt6::Gui Qt6::Test advapi32 user32)
+set_target_properties(tst_traybadge PROPERTIES WIN32_EXECUTABLE FALSE)
+add_test(NAME tst_traybadge COMMAND tst_traybadge)
+set_tests_properties(tst_traybadge PROPERTIES
+    ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
+
 # Delta updates (app/UpdateDelta): made with the release tool's code, applied
 # with Win顺's, and refused cleanly when anything does not fit.
 qt_add_executable(tst_updatedelta tst_updatedelta.cpp ${PROJECT_SOURCE_DIR}/src/app/UpdateDelta.cpp
@@ -2173,6 +2204,18 @@ target_link_libraries(tst_capturekeys PRIVATE Qt6::Gui Qt6::Test)
 set_target_properties(tst_capturekeys PROPERTIES WIN32_EXECUTABLE FALSE)
 add_test(NAME tst_capturekeys COMMAND tst_capturekeys -o -,txt)
 set_tests_properties(tst_capturekeys PROPERTIES
+    ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
+
+# Customizable clipboard panel shortcuts (#530): defaults, parsing, shifted
+# matching, validation rules, virtual-key conversion, and INI persistence.
+qt_add_executable(tst_clipboardkeys tst_clipboardkeys.cpp
+    ${PROJECT_SOURCE_DIR}/src/app/Settings.cpp
+    ${PROJECT_SOURCE_DIR}/src/app/platform/IniStore.cpp)
+target_include_directories(tst_clipboardkeys PRIVATE ${PROJECT_SOURCE_DIR}/src/app)
+target_link_libraries(tst_clipboardkeys PRIVATE wscore Qt6::Gui Qt6::Test)
+set_target_properties(tst_clipboardkeys PROPERTIES WIN32_EXECUTABLE FALSE)
+add_test(NAME tst_clipboardkeys COMMAND tst_clipboardkeys -o -,txt)
+set_tests_properties(tst_clipboardkeys PROPERTIES
     ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
 
 # PrtScn taken from the Snipping Tool and kept (#322, src/capture/PrintScreen and
@@ -2245,3 +2288,69 @@ set_target_properties(tst_dialogbarsuggestions PROPERTIES WIN32_EXECUTABLE FALSE
 add_test(NAME tst_dialogbarsuggestions COMMAND tst_dialogbarsuggestions -o -,txt)
 set_tests_properties(tst_dialogbarsuggestions PROPERTIES
     ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
+
+# Host-rendered plugin UI (PluginUiSpec, PluginUiManager, native QML controls,
+# and end-to-end Python SDK round trip through WinShunPluginHost).
+set(pluginui_app_dir "${PROJECT_SOURCE_DIR}/src/app")
+set(pluginui_qml)
+foreach(name IN ITEMS Theme Hook UiScale WindowEdge TitleBar FlatButton FocusRing InputBox Caret ToggleSwitch ToggleGlow
+    ChoiceBox ComboPopup SettingSlider PageTabs Glyph GlyphFont Tag HoverTip DropMenu ListScrollBar ListWheelScroll
+    ScrollPixelAlignment PluginReport PluginUiWindow PluginUiSlot PluginUiNode PluginUiList PluginUiSplit PluginUiCode)
+    list(APPEND pluginui_qml "${pluginui_app_dir}/qml/${name}.qml")
+endforeach()
+foreach(file IN LISTS pluginui_qml)
+    get_filename_component(name "${file}" NAME)
+    set_source_files_properties("${file}" PROPERTIES QT_RESOURCE_ALIAS "${name}")
+endforeach()
+set_source_files_properties("${pluginui_app_dir}/qml/Theme.qml" PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
+file(GLOB pluginui_theme_qml CONFIGURE_DEPENDS "${pluginui_app_dir}/qml/themes/*/*.qml")
+foreach(file IN LISTS pluginui_theme_qml)
+    file(RELATIVE_PATH alias "${pluginui_app_dir}/qml" "${file}")
+    set_source_files_properties("${file}" PROPERTIES QT_RESOURCE_ALIAS "${alias}" QT_QML_SKIP_QMLDIR_ENTRY TRUE)
+endforeach()
+list(APPEND pluginui_qml ${pluginui_theme_qml})
+file(GLOB pluginui_theme_images CONFIGURE_DEPENDS "${pluginui_app_dir}/qml/themes/*/*.png")
+foreach(file IN LISTS pluginui_theme_images)
+    file(RELATIVE_PATH alias "${pluginui_app_dir}/qml" "${file}")
+    set_source_files_properties("${file}" PROPERTIES QT_RESOURCE_ALIAS "${alias}")
+endforeach()
+
+qt_add_executable(tst_pluginui tst_pluginui.cpp
+    ${pluginui_app_dir}/Phosphor.cpp ${pluginui_app_dir}/Phosphor.h
+    ${pluginui_app_dir}/platform/WindowEffects.cpp ${pluginui_app_dir}/platform/WindowEffects.h
+    ${pluginui_app_dir}/platform/Foreground.cpp ${pluginui_app_dir}/platform/Foreground.h
+    ${pluginui_app_dir}/platform/DragOut.cpp ${pluginui_app_dir}/platform/DragOut.h
+    ${pluginui_app_dir}/platform/ShellDialogs.cpp
+    ${pluginui_app_dir}/platform/IniStore.cpp ${pluginui_app_dir}/platform/IniStore.h)
+qt_add_qml_module(tst_pluginui
+    URI WinShun
+    VERSION 1.0
+    NO_PLUGIN
+    NO_IMPORT_SCAN
+    NO_GENERATE_EXTRA_QMLDIRS
+    OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/tst_pluginui_qml/WinShun"
+    QML_FILES ${pluginui_qml}
+    RESOURCES ${pluginui_theme_images}
+    SOURCES
+        ${pluginui_app_dir}/PluginUiManager.cpp ${pluginui_app_dir}/PluginUiManager.h
+        ${pluginui_app_dir}/SystemTheme.cpp ${pluginui_app_dir}/SystemTheme.h
+        ${pluginui_app_dir}/PhosphorGlyph.cpp ${pluginui_app_dir}/PhosphorGlyph.h
+        ${pluginui_app_dir}/WindowFrame.cpp ${pluginui_app_dir}/WindowFrame.h
+        ${pluginui_app_dir}/SavedWindowSize.cpp ${pluginui_app_dir}/SavedWindowSize.h)
+qt_add_resources(tst_pluginui "pluginui_phosphor"
+    PREFIX /fonts
+    BASE "${PROJECT_SOURCE_DIR}/third_party/phosphor"
+    FILES "${PROJECT_SOURCE_DIR}/third_party/phosphor/Phosphor.ttf"
+          "${PROJECT_SOURCE_DIR}/third_party/phosphor/Phosphor-Fill.ttf")
+target_include_directories(tst_pluginui PRIVATE ${pluginui_app_dir})
+target_compile_definitions(tst_pluginui PRIVATE
+    WINSHUN_PLUGIN_HOST="$<TARGET_FILE:WinShunPluginHost>"
+    WINSHUN_PY_SDK_FILE="${PROJECT_SOURCE_DIR}/src/plugins-sdk/winshun.py")
+target_link_libraries(tst_pluginui PRIVATE wsplugin wscore Qt6::Quick Qt6::Test
+    advapi32 comctl32 dwmapi gdi32 imm32 ole32 oleaut32 shell32 shcore shlwapi user32 uxtheme)
+add_dependencies(tst_pluginui WinShunPluginHost)
+set_target_properties(tst_pluginui PROPERTIES WIN32_EXECUTABLE FALSE QT_QML_MODULE_NO_IMPORT_SCAN TRUE)
+add_test(NAME tst_pluginui COMMAND tst_pluginui -o -,txt)
+set_tests_properties(tst_pluginui PROPERTIES
+    ENVIRONMENT "QT_QUICK_BACKEND=software"
+    ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>;QT_PLUGIN_PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>/../plugins")

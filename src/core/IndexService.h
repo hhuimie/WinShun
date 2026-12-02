@@ -117,14 +117,33 @@ ScopedChanges changesInScope(std::vector<FsChange> changes,
 // asked sees no pass running and starts one (walkOwedFolders).
 bool passOver(std::atomic<bool>& running, const std::function<bool()>& owed);
 
+// GitHub #532: where an indexed directory link leads, so live changes inside
+// it are followed through its target's volume (its USN journal, or a watch on
+// its volume's root) rather than opening a handle on the target directory
+// itself, which would block renaming or deleting it and its parents.
+struct LinkTarget {
+    std::wstring alias; // e.g. "C:\docs\link"
+    std::wstring target; // resolved real path: "D:\other", "\\?\Volume{...}\sub", or "\\nas\share\dir"
+    std::wstring targetRoot; // "D:" or "\\?\Volume{...}"; empty for UNC shares
+    std::vector<std::wstring> hops; // intermediate link paths when chained through another link
+};
+struct TranslatedLinkChanges {
+    std::vector<FsChange> apply;
+    std::vector<std::wstring> owed;
+    bool lost = false;
+};
+TranslatedLinkChanges translateLinkChanges(const std::vector<FsChange>& changes, std::span<const LinkTarget> targets,
+    const std::function<bool(const std::wstring&)>& stillThere = {});
+
 // Whether a directory link found is walked under its own path (GitHub #350),
-// and why not, for the diagnostics (#364).
+// and why not, for the diagnostics (#364, #532).
 enum class LinkVerdict {
     Wanted,
     LinkExcluded,
     Unreadable,
     TargetExcluded,
     ShareIndexed,
+    DiskIndexed, // leads to a folder on a disk already indexed, with followIndexedLinks off (#532)
     WholeDisk, // leads to a volume's root
     Loop, // leads to itself or a folder above it, or into itself
     ToolFolder, // lies in a low-priority folder (node_modules, .git...)
@@ -136,6 +155,13 @@ struct LinkCheck {
     std::wstring target;
     unsigned long error = 0; // GetLastError when the link could not be read
 };
+
+// Backoff delays for re-probing local volumes that were not ready yet during
+// an indexing pass (e.g. slow USB/WinToGo partitions or BitLocker auto-unlock
+// at login). Bounded so empty card readers or permanently locked drives stop
+// being probed: 5 attempts (base * 2^attempt = 3s, 6s, 12s, 24s, 48s by default).
+std::optional<std::chrono::milliseconds> unreadyVolumeRetryDelay(
+    int attempt, std::chrono::milliseconds base = std::chrono::milliseconds(3000)) noexcept;
 
 class IndexService : public QObject {
     Q_OBJECT
@@ -151,6 +177,7 @@ public:
         bool rescanOnStartup = true; // walked volumes only: NTFS always catches up
         int rescanDelayMs = 15000;
         ContentIndexer::Options content;
+        ContentIndexer::Timing contentTiming; // tests may shorten start / settle / gather / cooldown
         // The user's 暂停 of the content index (ContentIndexer::setUserPaused),
         // and its large rounds only while the computer is idle (setIdleOnly):
         // apart from `content`, whose changes make a pass look at every file.
@@ -182,6 +209,11 @@ public:
         // Explicit directory links are walked in addition to whole-disk indexing,
         // also when the MFT and journals are read by the service or administrator.
         std::vector<std::wstring> extraFolders;
+        // GitHub #532: whether directory links pointing to a folder already on
+        // an indexed disk are automatically walked under their link paths too.
+        // False by default so files appear once at their real path (links to
+        // unindexed drives/volumes/shares and explicit extraFolders still work).
+        bool followIndexedLinks = false;
         // GitHub #351: folders the index holds and Win顺's own searches
         // leave out (hiddenFolders()): the excluded ones, with the
         // Everything compatibility on. Only its excluded paths and names.
@@ -190,6 +222,9 @@ public:
         // 0: only at startup, as rescanOnStartup says.
         std::chrono::hours folderVerifyEvery {24};
         int folderVerifyCheckMs = 60'000; // how often what is due is looked at (tests: sooner)
+        // Base delay for re-probing local volumes skipped as not ready (unreadyVolumeRetryDelay).
+        // 0 disables automatic retries; tests may set a smaller value.
+        int unreadyRetryMs = 3000;
     };
 
     // GitHub #52: a chosen folder (Options::folders) as it stands.
@@ -267,7 +302,14 @@ public:
     void suspendVolume(const std::wstring& root); // "E:"
     void resumeVolume(const std::wstring& root);
     void refreshVolumes(); // drives were added or removed (handled a moment later, all at once)
+    // Restarts bounded re-probing for local volumes that were unready during
+    // the last indexing pass (e.g. after resuming from sleep/hibernate). GUI thread.
+    void recheckUnreadyVolumes();
+    std::vector<UnreadyVolume> unreadyVolumes() const;
     std::vector<std::wstring> volumeRoots() const; // the indexed volumes, suspended ones included
+    // Indexed volumes plus any unselected local drives watched for link targets
+    // (for VolumeNotifier, so safe ejection releases those handles too, #532).
+    std::vector<std::wstring> heldVolumeRoots() const;
 
     std::shared_ptr<FileIndex> index() const { return m_index.load(); }
     // Its entry ids are the index's: look things up with the index's read lock held.
@@ -275,10 +317,10 @@ public:
     // Options::hidden, for searches to ask of what they find; null: none.
     std::shared_ptr<const HiddenFolders> hiddenFolders() const { return m_hidden.load(); }
     bool readingContent() const noexcept { return m_contentIndexer->reading(); }
-    // This PC's disks whose files the content index can take in: those
-    // followed through their NTFS change journal (none when every disk is
-    // walked: no index service, no administrator rights). Unset until the
-    // volumes are known, a little after the start.
+    // This PC's indexed disks whose files the content index can take in
+    // (all indexed local volumes: NTFS, exFAT, FAT32, ReFS, or chosen
+    // folders when walking). Unset until the volumes are known, a little
+    // after the start.
     std::optional<std::size_t> contentDisks() const;
     // Content searches hand it what they read (ContentIndexer::Intake).
     ContentIndexer* contentIndexer() const noexcept { return m_contentIndexer.get(); }
@@ -324,6 +366,7 @@ private:
     enum class Pass { Startup, Full, Walked, Volumes };
     enum class RuleChange { Applied, NeedsFullRead, Stopped };
     struct Followed; // an NTFS volume followed through its change journal
+    struct LinkWatchTable; // active directory links and how their targets are followed (#532)
 
     // GitHub #52: Options::folders, by volume; replaced whole when they change.
     class Scope {
@@ -387,6 +430,10 @@ private:
     // `lost`: their watcher lost events, which backs off (LostEventsBackoff).
     void resyncFoldersSoon(bool lost);
     void verifyDueFolders(); // GUI thread, every Options::folderVerifyCheckMs: those foldersDue() says
+    void scheduleUnreadyRetry(std::vector<std::wstring> roots); // GUI thread
+    void armUnreadyTimer(); // GUI thread
+    void probeUnreadyVolumes(); // GUI thread: launches off-thread probe
+    void onUnreadyProbeFinished(std::uint64_t generation, bool anyReady); // GUI thread
     // m_journalMutex held: the chosen folder's disk is here and not being
     // ejected (one that comes back is walked anyway).
     bool diskHere(std::wstring_view path) const;
@@ -420,7 +467,14 @@ private:
     // in a tool folder, or a system link. With why not, for the diagnostics
     // (GitHub #364). `outer`: the links it was met in, walking them (GitHub
     // #460); one that leads back to where it or they really are is a loop.
-    LinkCheck checkLink(std::wstring_view link, const Crawler& crawler, std::span<const std::wstring> outer = {}) const;
+    LinkCheck checkLink(std::wstring_view link, const Crawler& crawler, std::span<const std::wstring> outer = {},
+        bool allowIndexedDisk = false) const;
+    bool underExplicitExtra(std::wstring_view link) const;
+    // Worker thread (or while worker is stopped): drops m_autoLinks entries no
+    // longer wanted (e.g. followIndexedLinks turned off or explicit parent gone).
+    bool pruneUnwantedAutoLinks();
+    // Worker thread: drops m_autoLinks entries whose link itself disappeared from disk.
+    bool pruneGoneAutoLinks(std::wstring_view root = {}, bool updateWatcher = true);
     // Worker thread: the links onChanges told of (m_linksMade), taken as made since.
     void takeLinksMade(std::stop_token stop);
     // Worker thread: the links found on the volumes `read` (roots) replace
@@ -440,6 +494,8 @@ private:
     // Files on the volume may have changed without the journal saying so:
     // the content index checks them again.
     void contentUnsureOf(const std::wstring& root);
+    ChangeNotification makeContentNotify() const;
+    void notifyContent(std::span<const EntryId> written, std::span<const EntryId> closed) const;
     std::vector<ContentIndexer::Volume> contentVolumes() const;
     static std::shared_ptr<const std::vector<std::wstring>> contentSharesOf(const ShareIndexer::Options& shares);
     void compactIfWasteful(bool always = false); // drops removed items once they add up
@@ -480,6 +536,7 @@ private:
     std::atomic<bool> m_accessAwaited {false}; // the worker is in awaitAccess(): told, not relaunched
     std::atomic<std::shared_ptr<const Crawler>> m_crawler; // replaced whole when the rules change
     std::atomic<std::shared_ptr<const Scope>> m_scope; // ... when the chosen folders do
+    std::atomic<std::shared_ptr<const LinkWatchTable>> m_linkTable; // ... when watched links change (#532)
     std::atomic<std::shared_ptr<FileIndex>> m_index;
     std::atomic<std::shared_ptr<const HiddenFolders>> m_hidden; // Options::hidden
     std::atomic<State> m_state {State::Idle};
@@ -525,13 +582,19 @@ private:
     // those kept were chosen by older rules (kLinkRules, GitHub #460).
     std::vector<std::wstring> m_autoLinks;
     bool m_linksKnown = false;
+    bool m_linksIndexed = false; // m_autoLinks was built with followIndexedLinks = true (#532)
+    bool m_linksPruneOwed = false; // re-check m_autoLinks against current volumes/rules or disk (#532)
+    std::vector<std::wstring> m_watchedTargetDrives; // unselected drive roots watched only for link targets (#532)
     std::vector<std::wstring> m_verifyOwed; // chosen folders owed a walk as soon as can be
     std::vector<std::wstring> m_overflowed; // ... whose watcher lost events: walked a moment later (resyncFoldersSoon)
+    std::vector<UnreadyVolume> m_unreadyVolumes; // eligible local volumes that failed GetVolumeInformationW last pass
 
     mutable std::mutex m_readingMutex;
     std::vector<Reading> m_reading; // readingVolumes()
 
     std::shared_ptr<ContentIndex> m_content;
+    std::atomic<bool> m_watchWrites {false}; // local content indexing is on: watch non-USN volumes for writes
+    std::atomic<std::shared_ptr<const ContentFilter>> m_contentFilter;
     // The shares whose contents are indexed (ShareConfig::content): for
     // contentVolumes(), on the indexer's and searches' threads.
     std::atomic<std::shared_ptr<const std::vector<std::wstring>>> m_contentShares;
@@ -546,7 +609,8 @@ private:
     std::atomic<bool> m_moving {false};
     std::atomic<bool> m_saving {false};
     std::stop_source m_shutdown;
-    std::unique_ptr<ChangeWatcher> m_watcher; // worker thread, or GUI thread while no worker runs
+    std::mutex m_watchTellMutex; // serializes m_watcher creation & setTell between ensureWatcher and setOptions; never taken in onChanges
+    std::atomic<std::shared_ptr<ChangeWatcher>> m_watcher; // created in ensureWatcher; setTell may be called from GUI thread
     // What m_watcher was last asked to watch (ensureWatcher), like it.
     std::vector<std::wstring> m_watchRoots;
     std::vector<ChangeWatcher::Fallback> m_watchInstead;
@@ -562,6 +626,14 @@ private:
     std::atomic<std::uint64_t> m_garbageAfterSave {0}; // ContentIndex::obsoleteBytes() after the last save
     QTimer m_resyncTimer;
     QTimer m_volumesTimer;
+    QTimer m_unreadyTimer; // re-probes local volumes that were unready during the last pass
+    std::vector<std::wstring> m_unreadyRetryRoots; // GUI thread: sorted roots being retried
+    int m_unreadyAttempt = 0; // GUI thread
+    std::uint64_t m_unreadyGeneration = 0; // GUI thread
+    bool m_unreadyAwaitingPass = false; // GUI thread: ready probe triggered a pass
+    bool m_unreadyReprobePending = false; // GUI thread: re-probe requested while prior probe was still running
+    std::atomic<bool> m_unreadyProbeRunning {false};
+    std::jthread m_unreadyProbe; // off-thread GetVolumeInformationW probes; joined in shutdown()
     QTimer m_folderResyncTimer; // resyncFoldersSoon
     LostEventsBackoff m_lostBackoff; // GUI thread
     QTimer m_verifyTimer; // verifyDueFolders

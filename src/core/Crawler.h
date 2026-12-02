@@ -40,6 +40,13 @@ struct VolumeInfo {
     bool operator==(const VolumeInfo&) const = default;
 };
 
+struct UnreadyVolume {
+    std::wstring root; // "D:"
+    unsigned long error = 0; // GetLastError() from GetVolumeInformationW
+
+    bool operator==(const UnreadyVolume&) const = default;
+};
+
 // How far a volume's NTFS change journal has been applied to the index.
 struct JournalPosition {
     std::uint64_t journalId = 0; // 0: the volume is not followed through its journal
@@ -47,6 +54,38 @@ struct JournalPosition {
 
     bool operator==(const JournalPosition&) const = default;
 };
+
+// Inputs to isExternalVolume(), split out so every combination of drive type,
+// bus/media and system-disk placement can be tested without hardware.
+struct VolumeExternalFacts {
+    unsigned int driveType = 0; // DRIVE_FIXED, DRIVE_REMOVABLE, ...
+    bool onSystemDisk = false; // Windows' system volume, or another partition on its physical disk
+    bool removableBusOrMedia = false; // USB / FireWire bus, or driver reports RemovableMedia
+};
+bool classifyExternalVolume(const VolumeExternalFacts& facts) noexcept;
+
+// Tri-state locality used by listLocalVolumes(): Unknown means the volume looks
+// USB/removable, yet its physical disk extents could not be queried yet (e.g. a
+// second partition on a Windows To Go USB disk still mounting at login).
+// listLocalVolumes() probes readiness and records Unknown+unready volumes for
+// retry rather than silently dropping them as external.
+enum class VolumeLocality { Local, External, Unknown };
+struct VolumeLocalityFacts {
+    unsigned int driveType = 0;
+    bool sameLetterAsSystem = false;
+    std::optional<bool> samePhysicalDiskAsSystem; // nullopt when extents could not be queried yet
+    bool removableBusOrMedia = false;
+    bool portableOs = false;
+};
+VolumeLocality classifyVolumeLocality(const VolumeLocalityFacts& facts) noexcept;
+
+// Whether `root` ("C:") is the volume Windows runs from, or another partition
+// on the same physical disk (e.g. a Windows To Go drive).
+bool isSystemDiskVolume(std::wstring_view root);
+
+// Whether Windows reports running as a Portable Operating System (Windows To Go):
+// HKLM\SYSTEM\CurrentControlSet\Control\PortableOperatingSystem != 0.
+bool isPortableOperatingSystem();
 
 // A volume on a disk that is carried around: what Windows calls removable
 // (USB sticks, memory cards), and disks that say "fixed" but hang on USB or
@@ -62,7 +101,10 @@ bool isExternalVolume(std::wstring_view root);
 // Unset: all eligible disks. An empty selection means no local disks.
 bool volumeSelected(std::wstring_view root, const std::optional<std::vector<std::wstring>>& selected);
 std::vector<VolumeInfo> listLocalVolumes(bool includeRemovable, const std::vector<std::wstring>& untouched = {},
-    const std::optional<std::vector<std::wstring>>& selected = {});
+    const std::optional<std::vector<std::wstring>>& selected = {}, std::vector<UnreadyVolume>* unready = nullptr);
+// Whether `root` ("D:") is mounted and ready to report its volume info now.
+// For tests: WINSHUN_UNREADY=D:,E: treats those letters as not ready yet.
+bool volumeReadyNow(std::wstring_view root);
 bool driveLetterExists(std::wstring_view root); // "E:"
 // A junction/symlink/mount point on the way to `path`, after `ancestor`.
 // Cloud placeholders are not directory links. No link is followed while probing.
@@ -170,6 +212,12 @@ public:
         // The directory links met on the way, not gone into (GitHub #364: a
         // walk finds them as reading the MFT does, GitHub #350).
         std::vector<std::wstring> links;
+        // When set by the caller before sync(), records existing files whose
+        // size or modified time changed (or was unknown) and newly added files,
+        // with zero extra disk probes, for ContentIndex::markChanged().
+        bool trackContent = false;
+        std::vector<EntryId> changedFiles;
+        std::vector<EntryId> addedFiles;
     };
     // Lets fewer of the `threads` work at a time, as the pass goes
     // (share::Width). A thread enters before it takes a folder (false: the
@@ -235,11 +283,21 @@ struct PathProbe {
 };
 PathProbe probePath(const std::wstring& path);
 
+// Content-index notifications collected during applyChanges(), handed to
+// ContentIndex::markChanged() after all FileIndex / IndexService locks are
+// released. When `watchWrites` is set, Modified events on entries it rejects
+// are skipped without probing the disk.
+struct ChangeNotification {
+    std::function<bool(const FileIndex&, const EntryScan&)> watchWrites;
+    std::vector<EntryId> written;
+    std::vector<EntryId> closed;
+};
+
 // Applies what a ChangeWatcher reported, a batch per write lock. New folders
 // are walked with `list` (the disk when empty). The caller keeps compaction
 // out meanwhile: new folders are walked by their entry ids. The directory
 // links made go into `links`, when given (GitHub #364).
 void applyChanges(FileIndex& index, const std::vector<FsChange>& changes, const Crawler& crawler, std::stop_token stop,
-    const Crawler::Lister& list = {}, std::vector<std::wstring>* links = nullptr);
+    const Crawler::Lister& list = {}, std::vector<std::wstring>* links = nullptr, ChangeNotification* notify = nullptr);
 
 } // namespace ws

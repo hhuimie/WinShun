@@ -726,6 +726,7 @@ public:
     QList<int> appCounts() const { return m_appCounts; }
     bool canClearHistory() const;
     Q_INVOKABLE void clearHistory();
+    void markHistoryDirty(); // History was updated outside Launcher (e.g., DialogBar)
     QVariantList frequentApps() const;
     Q_INVOKABLE void openFrequentApp(int index);
     // Nothing typed, 全部, no folder chosen in 内容: as at the first opening
@@ -904,6 +905,7 @@ public:
     // Ctrl+Tab in 内容: the next folder chip (or the one before), round; nothing with none to go to.
     Q_INVOKABLE void cycleFolderChip(int delta);
     Q_INVOKABLE void editFolderChips(); // the strip's +: the favorites, where the folders come from
+    Q_INVOKABLE void openFavoritesSettings(); // FavoriteTiles' +: opens Settings › 收藏夹
     // Esc in 内容 with a folder chosen: the words go, the folder stays
     // (true); nothing to clear: false, and Esc closes the window.
     Q_INVOKABLE bool clearContentWords();

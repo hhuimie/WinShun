@@ -53,6 +53,7 @@
 #include "Placement.h"
 #include "PluginCommands.h"
 #include "PluginSettings.h"
+#include "PluginUiManager.h"
 #include "PluginUpdates.h"
 #include "ProxyAddress.h"
 #include "SavedFile.h"
@@ -279,17 +280,17 @@ IndexService::Options indexOptions(const Settings& settings, bool folders)
         options.folders = settings.indexFolderPaths();
     else
         options.extraFolders = settings.indexFolderPaths();
+    options.followIndexedLinks = settings.followIndexedLinks;
     options.folderVerifyEvery = std::chrono::hours(settings.folderVerifyHours);
     return options;
 }
 
 // The index service (GitHub #21) comes up a moment after the user's Win顺 at
 // login: the index waits this long for it (IndexService::Options::accessWaitMs)
-// rather than walk a volume whose journal position it has, looking every
-// kServiceRetry meanwhile, and every kServiceRecheck after that (the service
-// installed later, stopped and started again).
+// rather than walk a volume whose journal position it has, probing on the
+// graduated schedule in ntfs::serviceRetryDelay() meanwhile and every
+// kServiceRecheck once healthy in use.
 constexpr auto kServiceWait = 30s;
-constexpr auto kServiceRetry = 2s;
 constexpr auto kServiceRecheck = 5min;
 // A program run as administrator stays in front this long before it is told
 // of (AdminTapHint): Alt+Tab past Task Manager says nothing.
@@ -508,6 +509,10 @@ App::~App()
     // the members those tools use were gone (a crash on the way out wherever
     // aboutToQuit had not ended them first: the onboarding probe with the
     // screenshot installed). Nothing more to do where aboutToQuit did.
+    if (m_pluginUi) {
+        m_pluginUi->closeAll();
+        m_pluginUi.reset();
+    }
     if (m_pluginHost)
         m_pluginHost->shutdown(::GetSystemMetrics(SM_SHUTTINGDOWN) == 0);
     m_clipDisplay.reset();
@@ -1239,6 +1244,12 @@ bool App::startRuntime(const StartOptions& options, bool firstRun, bool clipboar
         });
     });
     m_updater->setChinese(m_language == u"zh");
+    connect(m_updater.get(), &Updater::changed, this, [this] {
+        if (!m_messages)
+            return;
+        m_messages->setTrayIconBadge(m_updater->badge());
+        m_messages->setTrayTooltip(trayTooltip());
+    });
     connect(m_updater.get(), &Updater::found, this, [this](bool manual) {
         // Asked for, or the settings window is open: show it there. Otherwise
         // a tray notification, which does not take the keyboard from anyone.
@@ -1388,6 +1399,7 @@ bool App::startRuntime(const StartOptions& options, bool firstRun, bool clipboar
     callbacks.clipboardChanged = [this] { copyNoticed(); };
     callbacks.resumed = [this] {
         m_index->prewarmSoon(30s);
+        m_index->recheckUnreadyVolumes(); // slow-mounting or BitLocker drives may be ready now
         m_index->shares().networkChanged(); // the servers may have gone, or come back, meanwhile
         if (m_switches)
             m_switches->refresh(); // keep awake whose end time passed while asleep ends now
@@ -1426,7 +1438,7 @@ bool App::startRuntime(const StartOptions& options, bool firstRun, bool clipboar
     volumeCallbacks.volumesChanged = [this] { m_index->refreshVolumes(); };
     m_volumeNotifier = std::make_unique<VolumeNotifier>(m_messages->hwnd(), std::move(volumeCallbacks));
     connect(m_index.get(), &IndexService::volumesChanged, this,
-        [this] { m_volumeNotifier->track(m_index->volumeRoots()); });
+        [this] { m_volumeNotifier->track(m_index->heldVolumeRoots()); });
     m_messages->showTrayIcon(trayTooltip());
 
     // The button on the taskbar (WinShunSearch.exe) sets it: over the taskbar,
@@ -2001,6 +2013,8 @@ void App::applyTheme()
         m_preview->setDark(dark);
     if (m_settingsWindow)
         styleWindow(m_settingsWindow, SystemTheme::backdropAvailable());
+    if (m_pluginUi)
+        m_pluginUi->restyleAll(SystemTheme::backdropAvailable(), dark);
     if (m_barWindow)
         styleWindow(m_barWindow);
     updateSearchBoxLook(); // the accent
@@ -2159,13 +2173,15 @@ void App::stepClipboardUiSize(int delta)
 
 QString App::trayTooltip() const
 {
-    const QString name = m_settings.doubleCtrl && m_settings.doubleTapAction == u"launcher"
+    QString tip = m_settings.doubleCtrl && m_settings.doubleTapAction == u"launcher"
         ? tr("Win顺 — %1 打开").arg(doubleCtrlName()) : tr("Win顺");
     const SwitchState awake = m_switches ? m_switches->state(u"keep-awake") : SwitchState {};
-    if (awake.on != SwitchState::Value::On)
-        return name;
-    return awake.until.isValid() ? tr("%1 · 保持唤醒到 %2").arg(name, awake.until.time().toString(u"HH:mm"_s))
-                                 : tr("%1 · 保持唤醒").arg(name);
+    if (awake.on == SwitchState::Value::On)
+        tip = awake.until.isValid() ? tr("%1 · 保持唤醒到 %2").arg(tip, awake.until.time().toString(u"HH:mm"_s))
+                                    : tr("%1 · 保持唤醒").arg(tip);
+    if (m_updater && m_updater->badge())
+        tip = tr("%1 · 有新版本 %2").arg(tip, m_updater->availableVersion());
+    return tip;
 }
 
 // "双击 Ctrl", "双击左 Alt", "双击 Shift": the key as set.
@@ -2395,6 +2411,10 @@ void App::applySettings(bool initial)
     m_preview->setTextExtensions(m_settings.contentExtensions);
     m_clipboard->filePreview()->setTextExtensions(m_settings.contentExtensions);
     m_clipboard->setNumberKeys(m_settings.clipboardNumberKeys);
+    const bool clipKeysChanged = m_clipboard->keys() != m_settings.clipboardKeys;
+    m_clipboard->setActionKeys(m_settings.clipboardKeys);
+    if (clipKeysChanged && m_keyRouter && m_keyRouterTarget)
+        startKeyRouting(m_keyRouterTarget);
     m_launcher->setNumberHints(m_settings.numberHints);
     m_launcher->setLetterJump(m_settings.letterJump, m_settings.letterJumpKey, m_settings.letterJumpKeys);
     m_launcher->setLetterJumpOnOpen(m_settings.letterJumpLauncherOnOpen);
@@ -3222,6 +3242,39 @@ void App::setUpAppTools()
                 m_captureSurface->close();
             done({QJsonObject {{u"ok"_s, true}}});
         }});
+    // Host-rendered native UI windows (`ui_open`, `ui_update`, `ui_close`):
+    // plugins in any language get WinShun's real QML controls and all 4 themes
+    // with zero GUI SDK dependencies while staying out-of-process.
+    tools.push_back({u"ui_open"_s, plugin::Permission::Ui,
+        [this](const QString& pluginId, const QString& dataDir, const QJsonObject& arguments, std::function<void(mcp::ToolResult)> done) {
+            if (!m_pluginUi) {
+                done(toolError(u"Host UI is not available"_s));
+                return;
+            }
+            QString error;
+            const QJsonObject result = m_pluginUi->openWindow(pluginId, dataDir, arguments, &error);
+            done(error.isEmpty() ? mcp::ToolResult {result} : toolError(error));
+        }});
+    tools.push_back({u"ui_update"_s, plugin::Permission::Ui,
+        [this](const QString& pluginId, const QString& dataDir, const QJsonObject& arguments, std::function<void(mcp::ToolResult)> done) {
+            if (!m_pluginUi) {
+                done(toolError(u"Host UI is not available"_s));
+                return;
+            }
+            QString error;
+            const QJsonObject result = m_pluginUi->updateWindow(pluginId, dataDir, arguments, &error);
+            done(error.isEmpty() ? mcp::ToolResult {result} : toolError(error));
+        }});
+    tools.push_back({u"ui_close"_s, plugin::Permission::Ui,
+        [this](const QString& pluginId, const QString&, const QJsonObject& arguments, std::function<void(mcp::ToolResult)> done) {
+            if (!m_pluginUi) {
+                done(toolError(u"Host UI is not available"_s));
+                return;
+            }
+            QString error;
+            const QJsonObject result = m_pluginUi->closeWindow(pluginId, arguments, &error);
+            done(error.isEmpty() ? mcp::ToolResult {result} : toolError(error));
+        }});
     m_pluginHost->setAppTools(std::move(tools));
 }
 
@@ -3571,6 +3624,18 @@ void App::applyEntryHotkeys()
         m_settingsEditor->setClipboardEntryHotkeys(entryHotkeyRows());
     if (!settingsShown() && !fresh.isEmpty() && !m_aiApplying)
         m_messages->showNotification(tr("剪贴板条目的快捷键不可用"), fresh.join(u'\n'));
+}
+
+void App::applyPluginHotkeysSuspended()
+{
+    if (!m_pluginKeyRelay)
+        return;
+    const bool recording = m_settingsEditor && m_settingsEditor->recordingHotkey();
+    const auto failed = m_pluginKeyRelay->setSuspended(recording);
+    for (const auto& [owner, errors] : failed) {
+        if (owner != kCommandKeysOwner)
+            setPluginHotkeyErrors(owner, errors);
+    }
 }
 
 void App::applyCommandHotkeys()
@@ -4941,12 +5006,20 @@ void App::showSettingsNow(const std::function<void(QQuickWindow*)>& at)
         connect(editor, &SettingsEditor::recordingHotkeyChanged, this, &App::applyTaskbarHotkeys);
         connect(editor, &SettingsEditor::recordingHotkeyChanged, this, &App::applyFolderMenuHotkey);
         connect(editor, &SettingsEditor::recordingHotkeyChanged, this, &App::applyPastePlainHotkey);
+        connect(editor, &SettingsEditor::recordingHotkeyChanged, this, &App::applyPluginHotkeysSuspended);
         connect(editor, &SettingsEditor::recordingHotkeyChanged, this, &App::applyCommandHotkeys);
         editor->plugins()->setCommandHotkeyErrors(m_commandHotkeyErrors);
         editor->plugins()->setSettingHotkeyErrors(m_settingHotkeyErrors);
         // Queued: the recorder that sent the keys stops first, then its list is made again.
         connect(editor, &SettingsEditor::clipboardEntryHotkeyRequested, this, &App::setEntryHotkey, Qt::QueuedConnection);
         editor->setClipboardEntryHotkeys(entryHotkeyRows());
+        editor->setHotkeyProbe([](unsigned modifiers, unsigned vk) {
+            constexpr int kProbeId = 0xBF02;
+            if (!::RegisterHotKey(nullptr, kProbeId, modifiers | MOD_NOREPEAT, vk))
+                return ::GetLastError() != ERROR_HOTKEY_ALREADY_REGISTERED;
+            ::UnregisterHotKey(nullptr, kProbeId);
+            return true;
+        });
         connect(editor, &SettingsEditor::explorerRestartRequested, this, &App::restartExplorer);
         connect(editor, &SettingsEditor::giveBackRequested, this, &App::giveBackWinKey);
         connect(editor, &SettingsEditor::autostartRequested, this, &App::setAutostart);
@@ -5053,6 +5126,8 @@ void App::showSettingsNow(const std::function<void(QQuickWindow*)>& at)
         connect(editor, &SettingsEditor::restartRequested, this, [this] { restart({u"--settings"_s}); });
         connect(editor, &SettingsEditor::historyClearRequested, this, [this, editor] {
             m_launcher->clearHistory();
+            if (m_dialogBar)
+                m_dialogBar->historyCleared();
             editor->setHistoryCount(0);
         });
         editor->setLauncherWidthSet(m_placement->customWidth());
@@ -5124,6 +5199,7 @@ void App::showSettingsNow(const std::function<void(QQuickWindow*)>& at)
             context[u"index_drives_setting"_s] = m_settings.selectedDrives
                 ? QJsonValue(QJsonArray::fromStringList(*m_settings.selectedDrives)) : QJsonValue(u"all"_s);
             context[u"include_removable_drives"_s] = m_settings.includeRemovableDrives;
+            context[u"follow_indexed_links"_s] = m_settings.followIndexedLinks;
             context[u"folder_verify_hours"_s] = m_settings.folderVerifyHours;
             context[u"chosen_folder_count"_s] = static_cast<int>(m_settings.indexFolders.size());
             QJsonArray chosen;
@@ -5223,7 +5299,8 @@ void App::showSettingsNow(const std::function<void(QQuickWindow*)>& at)
                         && std::wstring_view(device).starts_with(L"\\??\\");
                     drives.append(QJsonObject {{u"root"_s, QString::fromWCharArray(root, 2)},
                         {u"type"_s, type == DRIVE_REMOVABLE ? u"removable"_s : u"fixed"_s},
-                        {u"external"_s, type == DRIVE_FIXED && isExternalVolume(letter)},
+                        {u"external"_s, isExternalVolume(letter)},
+                        {u"system_disk"_s, isSystemDiskVolume(letter)},
                         {u"subst"_s, subst},
                         {u"file_system"_s, QString::fromWCharArray(fileSystem)},
                         {u"not_ready_error"_s, static_cast<qint64>(notReady)},
@@ -5231,6 +5308,13 @@ void App::showSettingsNow(const std::function<void(QQuickWindow*)>& at)
                                            [&](const std::wstring& r) { return win32::equalsIgnoreCase(r, letter); })}});
                 }
                 context[u"drives"_s] = drives;
+                QJsonArray unready;
+                for (const UnreadyVolume& v : index->unreadyVolumes()) {
+                    unready.append(QJsonObject {{u"root"_s, QString::fromStdWString(v.root)},
+                        {u"error"_s, static_cast<qint64>(v.error)}});
+                }
+                if (!unready.isEmpty())
+                    context[u"unready_volumes"_s] = unready;
                 // How the displays are set up, off the UI thread (the event log, the drivers' keys).
                 QJsonObject display = context[u"display"_s].toObject();
                 display[u"monitors"_s] = diagnostics::monitors();
@@ -5510,10 +5594,12 @@ void App::refreshContentIndexStatus()
             if (pass.total > 0)
                 progress = std::min(1.0, static_cast<double>(pass.done) / static_cast<double>(pass.total));
         } else if (files == 0 && m_index->contentDisks() == std::optional<std::size_t>(0)) {
-            // Every disk walked (no index service, no administrator rights)
-            // or none of them NTFS: it would wait for good (IndexService::contentDisks).
+            // No local disk or folder is in the index scope (all drives
+            // unchecked, or folder-only walk mode with no folders chosen).
             tone = u"warn"_s;
-            status = tr("没有能建立内容索引的磁盘：只收录 NTFS 磁盘，而且要用索引服务或管理员身份来读（磁盘 → 索引方式）");
+            status = m_foldersInEffect
+                ? tr("没有已收录的文件夹，先在“磁盘”里添加要索引的文件夹")
+                : tr("没有已勾选的本机磁盘，先在“磁盘”里勾选要索引的磁盘");
         } else if (files == 0) {
             tone = u"idle"_s;
             status = tr("文件索引一建好，就开始建立");
@@ -5727,11 +5813,10 @@ QString App::indexFolderProblem(const QString& folder) const
     const QString external = tr("U 盘、移动硬盘这类外接的磁盘拔下或弹出后就用不了索引了，请选择电脑内置的硬盘");
     switch (driveType(folder)) {
     case DRIVE_FIXED: // 移动硬盘 as well
+    case DRIVE_REMOVABLE: // Windows To Go may report DRIVE_REMOVABLE for its system disk
         return indexfolder::onExternalDisk(folder) ? external : QString();
     case DRIVE_NO_ROOT_DIR:
         return tr("找不到 %1 盘").arg(folder.left(1).toUpper());
-    case DRIVE_REMOVABLE:
-        return external;
     case DRIVE_REMOTE:
         return tr("网络位置不能存放索引，请选择这台电脑硬盘上的文件夹");
     default:
@@ -6193,6 +6278,13 @@ void App::applyDialogs()
         connect(m_dialogBar.get(), &DialogBar::settingsRequested, this, [this] { showSettings(); });
         connect(m_dialogBar.get(), &DialogBar::uiSizeStepRequested, this, [this](int delta) { stepUiSize(delta, true); });
         connect(m_dialogBar.get(), &DialogBar::autoJumpAnswered, this, &App::answerAutoJump);
+        connect(m_dialogBar.get(), &DialogBar::historyRecorded, this, [this] {
+            if (m_launcher)
+                m_launcher->markHistoryDirty();
+            if (m_settingsEditor && m_history && m_launcher)
+                m_settingsEditor->setHistoryCount(
+                    static_cast<int>(m_history->items().size()) + m_launcher->queryHistoryCount());
+        });
     } else if (!m_settings.dialogBar && m_dialogBar) {
         delete m_barWindow;
         m_dialogBar.reset();
@@ -7518,9 +7610,15 @@ bool App::startKeyRouting(HWND target)
     const Qt::KeyboardModifier numberKeys = m_settings.clipboardNumberKeys == u"ctrl" ? Qt::ControlModifier
         : m_settings.clipboardNumberKeys == u"off"                                    ? Qt::NoModifier
                                                                                       : Qt::AltModifier;
+    std::vector<KeyRouter::Chord> clipChords;
+    for (const clipkeys::ActionInfo& a : clipkeys::kActions) {
+        if (const auto vk = ClipboardKeys::toVirtualKey(m_settings.clipboardKeys.key(a.action)))
+            clipChords.push_back(KeyRouter::Chord {vk->vk, vk->qtModifiers});
+    }
     auto router = std::make_unique<KeyRouter>(
         target, m_clipDisplayWanted ? m_clipDisplay->handle() : reinterpret_cast<HWND>(m_clipWindow->winId()),
-        std::move(callbacks), numberKeys, ownNumberDigits(m_settings.clipboardNumberKeys));
+        std::move(callbacks), numberKeys, ownNumberDigits(m_settings.clipboardNumberKeys),
+        KeyRouter::Policy::Clipboard, std::move(clipChords));
     diagnostics::record(u"clipboard-key-routing-start"_s,
         {{u"session"_s, static_cast<qint64>(run)}, {u"router"_s, router->diagnosticStatus()}});
     if (!router->isActive()) {
@@ -8683,10 +8781,12 @@ void App::adminTapCheck()
     f.shownThisRun = m_adminTapShownThisRun;
     f.shown = m_settings.adminTapHinted;
     const Verdict verdict = decide(f);
-    // Only a portable copy's settings install the service (the row under
-    // 索引方式); an installed one's have no button for it.
-    const bool canInstall = userIsAdministrator() && !Settings::portableFolder().isEmpty()
-        && QFile::exists(QCoreApplication::applicationDirPath() + u"/WinShunService.exe"_s);
+    // Both a portable copy and an all-users installed copy with WinShunService.exe
+    // beside it offer to install the service from the row under 索引方式; only a
+    // portable copy's own service offers an in-place update from there.
+    const bool shipped = QFile::exists(QCoreApplication::applicationDirPath() + u"/WinShunService.exe"_s);
+    const bool canInstall = userIsAdministrator() && shipped
+        && (f.listener != Listener::Old || !Settings::portableFolder().isEmpty());
     const Advice advice = advise(m_settings.doubleTapAction == u"launcher" && m_hotkeyOverAdmin,
         fixFor(f.listener, canInstall));
     // Each program and verdict once a run, in the log and the journal.
@@ -8764,8 +8864,9 @@ void App::adminDialogFront(HWND dialog)
         : reach == ServiceDialogNav::Reach::OtherCopy     ? Reach::OtherCopy
                                                           : Reach::NoService;
     f.serviceInstalled = ntfs::ServiceVolumeAccess::state() != ntfs::ServiceState::NotInstalled;
-    // Only a portable copy's settings install the service (as for the double tap).
-    f.canInstall = userIsAdministrator() && !Settings::portableFolder().isEmpty()
+    // Any copy with WinShunService.exe beside it (portable or all-users install)
+    // offers the install button under 索引方式 on an administrator's account.
+    f.canInstall = userIsAdministrator()
         && QFile::exists(QCoreApplication::applicationDirPath() + u"/WinShunService.exe"_s);
     f.administrator = userIsAdministrator();
     f.program = foreground::programOf(dialog);
@@ -9264,7 +9365,7 @@ void App::showTrayMenu()
     }
     if (m_pluginUpdates && m_pluginUpdates->count() > 0) // under the line for Win顺's own update, if there is one
         items.insert(items.begin(), {{PluginUpdatesCommand, tr("%n 个插件有新版本…", "", m_pluginUpdates->count())}, shell::MenuItem::separator()});
-    if (m_updater->available() && !m_updater->skipped()) // at the top, where it is seen
+    if (m_updater->badge()) // at the top, where it is seen
         items.insert(items.begin(),
             {{UpdateCommand, tr("Win顺 %1 可以更新了…").arg(m_updater->availableVersion())}, shell::MenuItem::separator()});
     POINT pos {};
@@ -9536,6 +9637,8 @@ void App::applyIndexAccess()
     m_serviceWhy = choice.why;
     m_serviceState = choice.state;
     const bool none = choice.access->kind() == ntfs::VolumeAccess::Kind::None;
+    if (const auto service = std::dynamic_pointer_cast<ntfs::ServiceVolumeAccess>(choice.access))
+        m_serviceVersionSeen = QString::fromStdWString(service->serviceVersion());
     m_index->setVolumeAccess(std::move(choice.access));
     m_serviceRetry.stop();
     if (m_serviceWanted) {
@@ -9550,8 +9653,8 @@ void App::applyIndexAccess()
 void App::startServiceRetry()
 {
     m_serviceRetrySince.start();
-    // Not installed or switched off: no hurry, it is looked for every few minutes.
-    m_serviceRetry.start(serviceLongAbsent(m_serviceState) ? kServiceRecheck : kServiceRetry);
+    // Not installed or switched off: no hurry; Starting or booting: graduated retry.
+    m_serviceRetry.start(ntfs::serviceRetryDelay(false, m_serviceState, 0ms));
 }
 
 void App::probeService()
@@ -9601,10 +9704,11 @@ void App::serviceProbed(std::shared_ptr<ntfs::ServiceVolumeAccess> service, bool
             m_index->setVolumeAccess(std::make_shared<ntfs::NoVolumeAccess>());
         }
     }
-    const bool none = m_index->volumeAccessKind() == ntfs::VolumeAccess::Kind::None;
-    const bool soon = none && !serviceLongAbsent(state) && m_serviceRetrySince.isValid()
-        && m_serviceRetrySince.elapsed() < std::chrono::milliseconds(kServiceWait).count();
-    m_serviceRetry.start(soon ? kServiceRetry : kServiceRecheck);
+    const bool healthy = reached && m_index->volumeAccessKind() != ntfs::VolumeAccess::Kind::None;
+    const auto elapsed = m_serviceRetrySince.isValid()
+        ? std::chrono::milliseconds(m_serviceRetrySince.elapsed())
+        : std::chrono::milliseconds::max();
+    m_serviceRetry.start(ntfs::serviceRetryDelay(healthy, state, elapsed));
     applyIndexScope(true);
     if (reached)
         serviceUpdateHint();
@@ -9728,11 +9832,11 @@ void App::refreshFolderStatuses()
         m_settingsEditor->setFolderStatuses(m_index->folderStatuses());
 }
 
-QString App::serviceProblem() const
+QString App::serviceProblem(ntfs::ServiceState state) const
 {
     // What is indexed meanwhile (GitHub #52): the chosen folders, or every disk, walked.
     const bool folders = m_foldersInEffect;
-    switch (m_serviceState) {
+    switch (state) {
     case ntfs::ServiceState::NotInstalled:
         // An account that cannot install it is not told to (GitHub #52).
         if (!userIsAdministrator())
@@ -9750,6 +9854,8 @@ QString App::serviceProblem() const
     case ntfs::ServiceState::Running:
         break;
     }
+    if (m_serviceProbing)
+        return tr("正在等索引服务启动…");
     if (m_serviceWhy.contains(u"another version") || m_serviceWhy.contains(u"run the installer again"))
         return tr("索引服务的版本和 Win顺 不配，请重新运行安装程序");
     if (m_serviceWhy.contains(u"not running"))
@@ -9764,22 +9870,40 @@ void App::refreshIndexAccess()
         return;
     SettingsEditor::IndexAccessState state;
     const ntfs::VolumeAccess::Kind kind = m_index->volumeAccessKind();
+    // Query the SCM once for both installed status and live state so the row
+    // stays accurate even in direct/walk mode or after an external change.
+    const ntfs::ServiceState scmState = ntfs::ServiceVolumeAccess::state();
+    // If the service came up externally while we were waiting on the slow retry,
+    // probe it right away (one-way transition from absent -> running).
+    if (scmState == ntfs::ServiceState::Running && m_serviceWanted && kind == ntfs::VolumeAccess::Kind::None
+        && !m_serviceProbing && serviceAbsent(m_serviceState)) {
+        m_serviceState = scmState;
+        probeService();
+    }
     state.elevated = integrity::processElevated();
     state.administrator = userIsAdministrator();
     state.portable = !Settings::portableFolder().isEmpty();
-    state.serviceInstalled = ntfs::ServiceVolumeAccess::installed();
+    state.serviceInstalled = scmState != ntfs::ServiceState::NotInstalled && scmState != ntfs::ServiceState::Unknown;
     state.serviceShipped = QFile::exists(QCoreApplication::applicationDirPath() + u"/WinShunService.exe"_s);
-    state.serviceState = QString::fromLatin1(ntfs::ServiceVolumeAccess::stateName(m_serviceState));
+    state.serviceState = QString::fromLatin1(ntfs::ServiceVolumeAccess::stateName(scmState));
     state.serviceInstallable = state.administrator;
     // An older portable copy may have registered the service from a
     // user-writable folder, where a non-administrator could replace it and run
     // as SYSTEM (a local privilege escalation). The settings offer to repair it
     // (reinstall, which now copies into a protected folder).
     state.serviceUnsafeLocation = state.serviceInstalled && ntfs::ServiceVolumeAccess::registeredInUnsafeLocation();
+    state.serviceUnreachable = state.serviceInstalled && scmState == ntfs::ServiceState::Running
+        && m_serviceWanted && kind == ntfs::VolumeAccess::Kind::None && !m_serviceProbing && !m_serviceWhy.isEmpty();
     state.serviceBusy = m_serviceBusy;
     state.serviceMessage = m_serviceMessage;
     state.serviceUpdate = state.serviceInstalled && !state.serviceUnsafeLocation && serviceUpdateDue();
-    state.serviceVersion = m_serviceVersionSeen;
+    const auto activeService = kind == ntfs::VolumeAccess::Kind::Service
+        ? std::dynamic_pointer_cast<ntfs::ServiceVolumeAccess>(m_index->volumeAccess())
+        : nullptr;
+    const QString version = !m_serviceVersionSeen.isEmpty() ? m_serviceVersionSeen
+        : activeService                                     ? QString::fromStdWString(activeService->serviceVersion())
+                                                            : QString();
+    state.serviceVersion = state.serviceInstalled ? version : QString();
     switch (kind) {
     case ntfs::VolumeAccess::Kind::Direct:
         state.effective = u"direct"_s;
@@ -9787,18 +9911,13 @@ void App::refreshIndexAccess()
         break;
     case ntfs::VolumeAccess::Kind::Service: {
         state.effective = u"service"_s;
-        // The last look's: the one in use keeps the version it was made with (an updated service restarted under it).
-        const auto service = std::dynamic_pointer_cast<ntfs::ServiceVolumeAccess>(m_index->volumeAccess());
-        const QString version = !m_serviceVersionSeen.isEmpty() ? m_serviceVersionSeen
-            : service                                           ? QString::fromStdWString(service->serviceVersion())
-                                                                : QString();
         state.status = version.isEmpty() ? tr("现在：通过索引服务读取磁盘的主文件表和变更日志")
                                          : tr("现在：通过索引服务读取磁盘的主文件表和变更日志（服务版本 %1）").arg(version);
         break;
     }
     case ntfs::VolumeAccess::Kind::None:
         state.effective = u"walk"_s;
-        state.status = m_serviceWanted ? tr("现在：%1").arg(serviceProblem())
+        state.status = m_serviceWanted ? tr("现在：%1").arg(serviceProblem(scmState))
             : m_foldersInEffect        ? tr("现在：按文件夹遍历，只索引你选的文件夹")
                                        : tr("现在：按文件夹遍历，不读取主文件表");
         break;
@@ -9806,7 +9925,7 @@ void App::refreshIndexAccess()
     // 索引哪些地方 (GitHub #52): with the disks read whole, the chosen folders
     // cannot be; nor while the index service is on its way (Settings::foldersInEffect).
     const bool serviceOnItsWay
-        = kind == ntfs::VolumeAccess::Kind::None && m_serviceWanted && !serviceLongAbsent(m_serviceState);
+        = kind == ntfs::VolumeAccess::Kind::None && m_serviceWanted && !serviceLongAbsent(scmState);
     state.foldersInEffect = m_foldersInEffect;
     state.foldersPossible = kind == ntfs::VolumeAccess::Kind::None && !serviceOnItsWay;
     state.scopeStatus = m_foldersInEffect                ? tr("现在：只索引选中的文件夹")
@@ -9841,37 +9960,117 @@ void App::installIndexService(bool install)
         refreshIndexAccess();
         return;
     }
+    enum class ServiceAction { Install, Update, Repair, Enable, Start, Uninstall };
+    ServiceAction action = ServiceAction::Uninstall;
+    if (install) {
+        const ntfs::ServiceState scmState = ntfs::ServiceVolumeAccess::state();
+        const bool installed = scmState != ntfs::ServiceState::NotInstalled && scmState != ntfs::ServiceState::Unknown;
+        const bool unsafe = installed && ntfs::ServiceVolumeAccess::registeredInUnsafeLocation();
+        const bool unreachable = installed && scmState == ntfs::ServiceState::Running
+            && m_serviceWanted && m_index && m_index->volumeAccessKind() == ntfs::VolumeAccess::Kind::None
+            && !m_serviceWhy.isEmpty();
+        if (unsafe || unreachable)
+            action = ServiceAction::Repair;
+        else if (installed && scmState == ntfs::ServiceState::Disabled)
+            action = ServiceAction::Enable;
+        else if (installed && scmState == ntfs::ServiceState::Stopped)
+            action = ServiceAction::Start;
+        else if (serviceUpdateDue())
+            action = ServiceAction::Update;
+        else
+            action = ServiceAction::Install;
+    }
     m_serviceBusy = true;
-    // Over this copy's own older one, --install upgrades it in place (stops it,
-    // copies the new executable into the protected folder, starts it).
-    const bool update = install && serviceUpdateDue();
-    m_serviceMessage = update ? tr("正在更新索引服务…") : install ? tr("正在安装索引服务…") : tr("正在卸载索引服务…");
+    // Over an existing service, --install upgrades, repairs, re-enables and
+    // starts it in place (stops it, copies the executable into the protected
+    // folder if needed, sets SERVICE_AUTO_START, and starts it).
+    switch (action) {
+    case ServiceAction::Update:
+        m_serviceMessage = tr("正在更新索引服务…");
+        break;
+    case ServiceAction::Repair:
+        m_serviceMessage = tr("正在修复索引服务…");
+        break;
+    case ServiceAction::Enable:
+        m_serviceMessage = tr("正在启用并启动索引服务…");
+        break;
+    case ServiceAction::Start:
+        m_serviceMessage = tr("正在启动索引服务…");
+        break;
+    case ServiceAction::Install:
+        m_serviceMessage = tr("正在安装索引服务…");
+        break;
+    case ServiceAction::Uninstall:
+        m_serviceMessage = tr("正在卸载索引服务…");
+        break;
+    }
     refreshIndexAccess();
     // Registered from where this copy is: moved, it has to be installed again.
     // SW_HIDE: WinShunService.exe is a console binary, so hide its window and
     // surface any failure here (and in service.log) instead of flashing stderr.
+    const bool portable = !Settings::portableFolder().isEmpty();
     shell::runElevated(
         exe.toStdWString(), install ? L"--install" : L"--uninstall",
-        [this, install, update, exe](std::optional<unsigned long> code) {
+        [this, install, action, portable](std::optional<unsigned long> code) {
             QMetaObject::invokeMethod(
                 this,
-                [this, install, update, exe, code] {
+                [this, install, action, portable, code] {
                     m_serviceBusy = false;
                     if (!code) {
                         m_serviceMessage = tr("没有进行：需要管理员权限（在 UAC 里选“是”）");
                     } else if (*code != 0) {
-                        m_serviceMessage = (update ? tr("更新索引服务失败（错误 %1）")
-                                : install          ? tr("安装索引服务失败（错误 %1）")
-                                                   : tr("卸载索引服务失败（错误 %1）"))
-                                               .arg(*code);
+                        QString failure;
+                        switch (action) {
+                        case ServiceAction::Update:
+                            failure = tr("更新索引服务失败（错误 %1）");
+                            break;
+                        case ServiceAction::Repair:
+                            failure = tr("修复索引服务失败（错误 %1）");
+                            break;
+                        case ServiceAction::Enable:
+                            failure = tr("启用索引服务失败（错误 %1）");
+                            break;
+                        case ServiceAction::Start:
+                            failure = tr("启动索引服务失败（错误 %1）");
+                            break;
+                        case ServiceAction::Install:
+                            failure = tr("安装索引服务失败（错误 %1）");
+                            break;
+                        case ServiceAction::Uninstall:
+                            failure = tr("卸载索引服务失败（错误 %1）");
+                            break;
+                        }
+                        m_serviceMessage = failure.arg(*code);
                     } else if (install) {
-                        m_serviceMessage = update ? tr("索引服务已更新。")
-                                                  : tr("索引服务已安装并启动。以后换了新版本的 Win顺，会提醒你点一下更新它。");
-                        if (update)
-                            m_serviceVersionSeen.clear(); // the old one's: the next look says the new one
-                        probeService(); // taken into use as soon as it answers; the new version seen
+                        switch (action) {
+                        case ServiceAction::Update:
+                            m_serviceMessage = tr("索引服务已更新。");
+                            break;
+                        case ServiceAction::Repair:
+                            m_serviceMessage = tr("索引服务已修复并启动。");
+                            break;
+                        case ServiceAction::Enable:
+                            m_serviceMessage = tr("索引服务已启用并启动。");
+                            break;
+                        case ServiceAction::Start:
+                            m_serviceMessage = tr("索引服务已启动。");
+                            break;
+                        case ServiceAction::Install:
+                            m_serviceMessage = portable
+                                ? tr("索引服务已安装并启动。以后换了新版本的 Win顺，会提醒你点一下更新它。")
+                                : tr("索引服务已安装并启动。");
+                            break;
+                        case ServiceAction::Uninstall:
+                            break;
+                        }
+                        m_serviceVersionSeen.clear(); // re-read fresh version from the started/updated/repaired service
+                        m_serviceWhy.clear();
+                        m_serviceState = ntfs::ServiceVolumeAccess::state();
+                        if (m_serviceWanted)
+                            probeService(); // taken into use as soon as it answers; the new version seen
                     } else {
                         m_serviceMessage = tr("索引服务已卸载。");
+                        m_serviceVersionSeen.clear();
                         m_serviceState = ntfs::ServiceVolumeAccess::state();
                         if (m_index->volumeAccessKind() == ntfs::VolumeAccess::Kind::Service)
                             m_index->setVolumeAccess(std::make_shared<ntfs::NoVolumeAccess>()); // walked and watched from here on
@@ -10329,10 +10528,64 @@ void App::createPluginHost()
         m_pluginCommands = std::make_unique<PluginCommands>(std::move(environment));
     }
     connect(&m_pluginHost->catalog(), &plugin::Catalog::changed, this, &App::pluginsChanged);
+    {
+        PluginUiManager::Options uiOpts;
+        uiOpts.engine = m_qml.get();
+        uiOpts.stateFile = statePath();
+        uiOpts.sendEvent = [this](const QString& id, const QJsonObject& event) {
+            if (m_pluginHost)
+                m_pluginHost->notify(id, u"ui/event"_s, event);
+        };
+        uiOpts.onUserInteraction = [this](const QString& id) {
+            if (m_pluginHost)
+                m_pluginHost->noteUserTrigger(id);
+        };
+        uiOpts.mayActivateForeground = [this](const QString& id) {
+            if (!m_pluginHost)
+                return false;
+            return m_pluginHost->userRecentlyTriggered(id)
+                || (m_pluginUi && m_pluginUi->hasVisibleWindow(id));
+        };
+        uiOpts.pluginDisplayName = [this](const QString& id) {
+            const plugin::Entry* e = m_pluginHost ? m_pluginHost->catalog().find(id) : nullptr;
+            return e && e->manifest ? e->manifest->name.pick(m_language) : id;
+        };
+        uiOpts.pluginDefaultIcon = [this](const QString& id) -> QString {
+            const plugin::Entry* e = m_pluginHost ? m_pluginHost->catalog().find(id) : nullptr;
+            if (!e || !e->manifest || e->manifest->icon.isEmpty())
+                return {};
+            const plugin::ui::Context ctx {e->dir, {}};
+            if (isDarkMode()) {
+                const QFileInfo fi(e->manifest->icon);
+                const QString darkRel = (fi.path() == u"." ? QString() : fi.path() + u'/')
+                    + fi.completeBaseName() + u".dark."_s + fi.suffix();
+                if (const QString darkUrl = plugin::ui::resolveSafeImage(darkRel, ctx); !darkUrl.isEmpty())
+                    return darkUrl;
+            }
+            return plugin::ui::resolveSafeImage(e->manifest->icon, ctx);
+        };
+        uiOpts.pluginIsOfficial = [this](const QString& id) {
+            const plugin::Entry* e = m_pluginHost ? m_pluginHost->catalog().find(id) : nullptr;
+            return (e && e->source == plugin::Entry::Source::Bundled) || id.startsWith(u"winshun."_s);
+        };
+        uiOpts.pluginDir = [this](const QString& id) {
+            const plugin::Entry* e = m_pluginHost ? m_pluginHost->catalog().find(id) : nullptr;
+            return e ? e->dir : QString();
+        };
+        uiOpts.isDarkMode = [this] { return isDarkMode(); };
+        uiOpts.openUrl = [](const QString& url) { shell::openUrl(url); };
+        uiOpts.copyText = [](const QString& text) { shell::copyText(text); };
+        m_pluginUi = std::make_unique<PluginUiManager>(std::move(uiOpts), this);
+        m_pluginHost->setHasHostWindow([this](const QString& id) {
+            return m_pluginUi && m_pluginUi->hasVisibleWindow(id);
+        });
+    }
     connect(m_pluginHost.get(), &plugin::Host::stateChanged, this, [this](const QString& id) {
         if (!m_pluginHost->catalog().enabled(id)) {
             m_pluginKeyRelay->remove(id);
             setPluginHotkeyErrors(id, {});
+            if (m_pluginUi)
+                m_pluginUi->closePluginWindows(id);
         }
         // A deferred install completed later from the regular plugin page.
         if (!m_onboarding && id == u"winshun.capture" && m_settings.onboardingCapturePending
@@ -10364,6 +10617,8 @@ void App::createPluginHost()
         m_pluginKeyRelay->remove(id);
         setPluginHotkeyErrors(id, {});
         m_pluginTapActions.erase(id);
+        if (m_pluginUi)
+            m_pluginUi->closePluginWindows(id);
         if (id == kScreenshotPlugin && m_captureSurface)
             m_captureSurface->close();
         updateDoubleTapActions();
@@ -10445,6 +10700,8 @@ void App::createPluginHost()
     // Not the two seconds when Windows ends the session (Qt says aboutToQuit
     // then too): they are the seconds the index needs to be saved.
     connect(qApp, &QCoreApplication::aboutToQuit, this, [this] {
+        if (m_pluginUi)
+            m_pluginUi->closeAll();
         if (m_pluginHost)
             m_pluginHost->shutdown(::GetSystemMetrics(SM_SHUTTINGDOWN) == 0);
     });

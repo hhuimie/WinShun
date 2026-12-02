@@ -1,4 +1,5 @@
 #include "Preview.h"
+#include "PluginUiPreview.h"
 #include "PreviewInteractionProbe.h"
 #include "NavigationProbe.h"
 #include "ForegroundMemoryProbe.h"
@@ -71,6 +72,7 @@
 #include "platform/WindowEffects.h"
 #include "platform/Foreground.h"
 #include "platform/MessageWindow.h"
+#include "platform/VolumeNotifier.h"
 #include "platform/OcrFiles.h"
 #include "platform/OcrPackage.h"
 #include "miniz.h"
@@ -142,6 +144,7 @@
 #include <thread>
 
 #include <windows.h>
+#include <dbt.h>
 #include <psapi.h>
 #include <winioctl.h>
 #include <tlhelp32.h>
@@ -184,6 +187,7 @@ constexpr auto kFlag = u"--preview-plugins";
 constexpr auto kSettingsFlag = u"--preview-settings";
 constexpr auto kResultsFlag = u"--preview-results";
 constexpr auto kAiCardsFlag = u"--preview-ai-cards";
+constexpr auto kPluginUiFlag = u"--preview-plugin-ui";
 constexpr auto kRuntimeFlag = u"--probe-runtime";
 constexpr int kFolderTypingMany = 40; // --folder-typing's many_NN.txt: more rows than its box shows
 
@@ -4144,37 +4148,209 @@ int runSettings(const QStringList& args)
         return finish(window, saved);
     }
 
-    // --service-blocked: 搜索范围 › 磁盘 for an installed copy (#504).
+    // --service-blocked: 搜索范围 › 磁盘 索引服务 row across install modes & states (#504).
     if (args.contains(u"--service-blocked"_s)) {
+        bool passed = true;
         bool saved = true;
+        const auto check = [&](bool condition, const QString& message) {
+            passed = passed && condition;
+            if (!condition)
+                qWarning().noquote() << u"service-row:"_s << message;
+        };
+        const auto trRow = [](const char* text) { return QCoreApplication::translate("SettingsWindow", text); };
         window->resize(args.contains(u"--compact"_s) ? QSize(760, 560) : QSize(920, 720));
         QMetaObject::invokeMethod(window, "showPage", Q_ARG(QVariant, QVariant(u"scope"_s)), Q_ARG(QVariant, QVariant(2))); // 搜索范围 › 磁盘
         settle(window, 3);
-        // An installed copy (#504): its service not there after all, the row
-        // is there to install it; there and running, the installer's, it is
-        // not. An install for one user ships no service: nothing to install
-        // from here.
-        const auto rowShown = [&](bool installed, bool shipped) {
-            SettingsEditor::IndexAccessState state;
-            state.effective = u"walk"_s;
-            state.administrator = state.serviceInstallable = true;
-            state.serviceShipped = shipped;
-            state.serviceInstalled = installed;
-            state.serviceState = installed ? u"running"_s : u"not_installed"_s;
-            editor->setIndexAccessState(state);
-            settle(window, 2);
-            const QObject* row = partOf(window, u"scope"_s, "indexServiceRow");
-            return row && row->property("shown").toBool();
+        const auto scrollBottom = [&] {
+            flick->setProperty("contentY",
+                std::max(0.0, flick->property("contentHeight").toDouble() - flick->property("height").toDouble()));
+            settle(window, 3);
         };
-        const bool missing = rowShown(false, true);
-        saved = saveGrab(window, out.filePath(u"service-installed-missing.png"_s)) && saved;
-        const bool running = rowShown(true, true);
-        const bool perUser = rowShown(false, false);
-        say(u"installed copy: service row shown when missing %1, when running %2, with no service shipped %3"_s
-                .arg(missing).arg(running).arg(perUser));
-        if (!missing || running || perUser)
-            qWarning("preview: the index service row is wrong for an installed copy");
-        return finish(window, saved && missing && !running && !perUser);
+        struct Expect {
+            QString tone;
+            QString statusLabel;
+            QString primaryText; // empty = hidden
+            bool uninstallVisible = false;
+            bool buttonsEnabled = true;
+            QString descriptionMustContain;
+        };
+        const auto verifyState = [&](const QString& tag, const SettingsEditor::IndexAccessState& state,
+                                     const Expect& expect, const QString& screenshot = {}) {
+            editor->setIndexAccessState(state);
+            settle(window, 3);
+            scrollBottom();
+            auto* row = qobject_cast<QQuickItem*>(partOf(window, u"scope"_s, "indexServiceRow"));
+            check(row != nullptr, tag + u": indexServiceRow missing"_s);
+            if (!row)
+                return;
+            check(row->property("shown").toBool() && row->isVisible(), tag + u": row should be visible"_s);
+            auto* status = visualNamed(row, u"indexServiceStatus"_s);
+            auto* primary = visualNamed(row, u"indexServicePrimaryButton"_s);
+            auto* uninstall = visualNamed(row, u"indexServiceUninstallButton"_s);
+            check(status && status->isVisible(), tag + u": status indicator should be visible"_s);
+            if (status) {
+                check(status->property("tone").toString() == expect.tone,
+                    u"%1: status tone expected %2, got %3"_s.arg(tag, expect.tone, status->property("tone").toString()));
+                check(status->property("label").toString() == expect.statusLabel,
+                    u"%1: status label expected '%2', got '%3'"_s.arg(
+                        tag, expect.statusLabel, status->property("label").toString()));
+            }
+            const bool wantPrimary = !expect.primaryText.isEmpty();
+            check(primary && primary->isVisible() == wantPrimary,
+                u"%1: primary button visibility mismatch (want %2)"_s.arg(tag).arg(wantPrimary));
+            if (primary && wantPrimary) {
+                check(primary->property("text").toString() == expect.primaryText,
+                    u"%1: primary button text expected '%2', got '%3'"_s.arg(
+                        tag, expect.primaryText, primary->property("text").toString()));
+                check(primary->isEnabled() == expect.buttonsEnabled,
+                    u"%1: primary button enabled mismatch"_s.arg(tag));
+            }
+            check(uninstall && uninstall->isVisible() == expect.uninstallVisible,
+                u"%1: uninstall button visibility mismatch (want %2)"_s.arg(tag).arg(expect.uninstallVisible));
+            if (uninstall && expect.uninstallVisible)
+                check(uninstall->isEnabled() == expect.buttonsEnabled,
+                    u"%1: uninstall button enabled mismatch"_s.arg(tag));
+            if (!expect.descriptionMustContain.isEmpty()) {
+                const QString desc = row->property("description").toString();
+                check(desc.contains(expect.descriptionMustContain),
+                    u"%1: description '%2' did not contain '%3'"_s.arg(tag, desc, expect.descriptionMustContain));
+            }
+            // Geometry check: visible trailing items must stay within row bounds and not overlap.
+            QList<QQuickItem*> trailing;
+            for (QQuickItem* item : {status, primary, uninstall}) {
+                if (item && item->isVisible())
+                    trailing.push_back(item);
+            }
+            const QRectF rowBox(0, 0, row->width(), row->height());
+            QList<QRectF> boxes;
+            for (QQuickItem* item : trailing) {
+                const QPointF topLeft = item->mapToItem(row, QPointF(0, 0));
+                const QRectF box(topLeft, QSizeF(item->width(), item->height()));
+                check(box.left() >= -1.0 && box.right() <= rowBox.right() + 1.0
+                        && box.top() >= -1.0 && box.bottom() <= rowBox.bottom() + 1.0,
+                    u"%1: %2 out of row bounds (%3,%4 %5x%6 vs %7x%8)"_s
+                        .arg(tag, item->objectName())
+                        .arg(box.left()).arg(box.top()).arg(box.width()).arg(box.height())
+                        .arg(rowBox.width()).arg(rowBox.height()));
+                for (const QRectF& prev : boxes)
+                    check(!prev.intersects(box.adjusted(0.5, 0.5, -0.5, -0.5)),
+                        u"%1: %2 overlaps another control"_s.arg(tag, item->objectName()));
+                boxes.push_back(box);
+            }
+            if (!screenshot.isEmpty())
+                saved = saveGrab(window, out.filePath(screenshot)) && saved;
+        };
+
+        auto baseState = [](bool portable, bool shipped, bool installed, const QString& svcState) {
+            SettingsEditor::IndexAccessState s;
+            s.administrator = s.serviceInstallable = true;
+            s.portable = portable;
+            s.serviceShipped = shipped;
+            s.serviceInstalled = installed;
+            s.serviceState = svcState;
+            s.effective = installed && svcState == u"running"_s ? u"service"_s : u"walk"_s;
+            s.status = installed && svcState == u"running"_s
+                ? QCoreApplication::translate("ws::App", "现在：通过索引服务读取磁盘的主文件表和变更日志（服务版本 %1）").arg(u"0.59.0"_s)
+                : QCoreApplication::translate("ws::App", "现在：按文件夹遍历，不读取主文件表");
+            if (installed && svcState == u"running"_s)
+                s.serviceVersion = u"0.59.0"_s;
+            return s;
+        };
+
+        // 1. All-users installed copy, service installed and running (auto mode).
+        verifyState(u"installed-running"_s, baseState(false, true, true, u"running"_s),
+            {u"ok"_s, trRow("已安装 · 运行中"), {}, false, true, u"0.59.0"_s},
+            u"service-installed-running.png"_s);
+
+        // 2. All-users installed copy, service running while indexAccess is walk.
+        {
+            auto s = baseState(false, true, true, u"running"_s);
+            s.effective = u"walk"_s;
+            s.serviceVersion.clear();
+            verifyState(u"installed-running-walk"_s, s,
+                {u"ok"_s, trRow("已安装 · 运行中"), {}, false, true,
+                    trRow("已随安装版装好并运行，无需手动安装；上方选“自动”或“索引服务”时生效")});
+        }
+
+        // 3. All-users installed copy, service missing (#504): one-click install.
+        verifyState(u"installed-missing"_s, baseState(false, true, false, u"not_installed"_s),
+            {u"idle"_s, trRow("未安装"), trRow("安装索引服务…"), false, true, {}},
+            u"service-installed-missing.png"_s);
+
+        // 4. All-users installed copy, service disabled: one-click enable & start.
+        verifyState(u"installed-disabled"_s, baseState(false, true, true, u"disabled"_s),
+            {u"warn"_s, trRow("已停用"), trRow("启用并启动"), false, true, {}},
+            u"service-installed-disabled.png"_s);
+
+        // 5. All-users installed copy, service stopped: one-click start.
+        verifyState(u"installed-stopped"_s, baseState(false, true, true, u"stopped"_s),
+            {u"warn"_s, trRow("未运行"), trRow("启动服务"), false, true, {}});
+
+        // 6. All-users installed copy, service starting: calm progress status.
+        verifyState(u"installed-starting"_s, baseState(false, true, true, u"starting"_s),
+            {u"busy"_s, trRow("正在启动…"), {}, false, true, {}});
+
+        // 7. All-users installed copy, service running but unreachable / version mismatch.
+        {
+            auto s = baseState(false, true, true, u"running"_s);
+            s.effective = u"walk"_s;
+            s.serviceUnreachable = true;
+            verifyState(u"installed-unreachable"_s, s,
+                {u"warn"_s, trRow("连接异常"), trRow("修复并重启"), false, true, {}});
+        }
+
+        // 8. Per-user installed copy (no WinShunService.exe): clear explanation, no button.
+        verifyState(u"per-user"_s, baseState(false, false, false, u"not_installed"_s),
+            {u"idle"_s, trRow("未安装"), {}, false, true,
+                trRow("当前为“只为我安装”，不含索引服务。如需全盘高速索引，请先卸载此份 Win顺，再重装并选“为所有用户安装”")},
+            u"service-per-user.png"_s);
+
+        // 9. Portable copy, service installed and running: status + uninstall button.
+        verifyState(u"portable-running"_s, baseState(true, true, true, u"running"_s),
+            {u"ok"_s, trRow("已安装 · 运行中"), {}, true, true, {}},
+            u"service-portable-running.png"_s);
+
+        // 10. Portable copy, service stopped: both start and uninstall buttons.
+        verifyState(u"portable-stopped"_s, baseState(true, true, true, u"stopped"_s),
+            {u"warn"_s, trRow("未运行"), trRow("启动服务"), true, true, {}},
+            u"service-portable-stopped.png"_s);
+
+        // 11. Portable copy, unsafe location: repair button only (no uninstall).
+        {
+            auto s = baseState(true, true, true, u"running"_s);
+            s.serviceUnsafeLocation = true;
+            verifyState(u"portable-unsafe"_s, s,
+                {u"warn"_s, trRow("位置不安全"), trRow("修复"), false, true, {}});
+        }
+
+        // 12. Standard (non-administrator) account, not installed: no buttons.
+        {
+            auto s = baseState(false, false, false, u"not_installed"_s);
+            s.administrator = s.serviceInstallable = false;
+            verifyState(u"non-admin"_s, s,
+                {u"idle"_s, trRow("未安装"), {}, false, true, {}});
+        }
+
+        // 13. Busy state: status switches to Working and buttons disable.
+        {
+            auto s = baseState(true, true, true, u"stopped"_s);
+            s.serviceBusy = true;
+            s.serviceMessage = QCoreApplication::translate("ws::App", "正在启动索引服务…");
+            verifyState(u"busy"_s, s,
+                {u"busy"_s, trRow("处理中…"), trRow("启动服务"), true, false, {}});
+        }
+
+        // 14. Settings search finds indexServiceRow even on an installed running copy.
+        editor->setIndexAccessState(baseState(false, true, true, u"running"_s));
+        settle(window, 2);
+        QMetaObject::invokeMethod(window, "showSetting", Q_ARG(QVariant, QVariant(u"scope"_s)),
+            Q_ARG(QVariant, QVariant(2)), Q_ARG(QVariant, QVariant(trRow("索引服务"))));
+        settle(window, 4);
+        auto* rowAfterSearch = qobject_cast<QQuickItem*>(partOf(window, u"scope"_s, "indexServiceRow"));
+        check(rowAfterSearch && rowAfterSearch->isVisible(), u"search for 索引服务 did not keep row visible"_s);
+
+        say(u"index service row states verified: passed=%1"_s.arg(passed));
+        return finish(window, saved && passed);
     }
 
     if (args.contains(u"--file-types"_s)) {
@@ -4673,6 +4849,141 @@ int runSettings(const QStringList& args)
         okay = check(released && released->isEnabled(), "a removed location did not become available again") && okay;
         okay = check(click(toggle), "could not close the chooser") && okay;
         say(u"favorite system locations: %1"_s.arg(okay ? u"all checks passed"_s : u"FAILED"_s));
+        return finish(window, okay);
+    }
+
+    if (args.contains(u"--favorite-apps-picker"_s)) {
+        window->resize(QSize(920, 720));
+        QMetaObject::invokeMethod(window, "showPage", Q_ARG(QVariant, QVariant(favoritesPage)), Q_ARG(QVariant, QVariant(0)));
+        settle(window, 3);
+        const QString portableExe = QDir::toNativeSeparators(favoritesDir.filePath(u"WindTerm.exe"_s));
+        const QString extraExe = QDir::toNativeSeparators(favoritesDir.filePath(u"QuickNote.exe"_s));
+        const QString plainTxt = QDir::toNativeSeparators(favoritesDir.filePath(u"notes.txt"_s));
+        for (const QString& p : {portableExe, extraExe, plainTxt}) {
+            QFile f(p);
+            if (!f.open(QIODevice::WriteOnly) || f.write("MZ") != 2) {
+                qWarning("preview: could not seed program fixture %ls", qUtf16Printable(p));
+                return finish(window, false);
+            }
+        }
+        AppCatalog apps;
+        auto list = std::make_shared<AppList>();
+        AppInfo vscode;
+        vscode.name = u"Visual Studio Code"_s;
+        vscode.id = u"Microsoft.VSCode"_s;
+        vscode.target = u"C:\\Program Files\\Microsoft VS Code\\Code.exe"_s;
+        vscode.kind = AppKind::Desktop;
+        vscode.elevatable = true;
+        vscode.prepare();
+        list->push_back(vscode);
+
+        AppInfo calc;
+        calc.name = u"计算器"_s;
+        calc.id = u"Microsoft.WindowsCalculator_8wekyb3d8bbwe!App"_s;
+        calc.kind = AppKind::Store;
+        calc.prepare();
+        list->push_back(calc);
+
+        AppInfo portableApp = programApp(portableExe);
+        portableApp.giveName(u"终端工具"_s);
+        list->push_back(portableApp);
+
+        AppInfo aux;
+        aux.name = u"Uninstall Example"_s;
+        aux.id = u"Example.Uninstall"_s;
+        aux.auxiliary = true;
+        aux.prepare();
+        list->push_back(aux);
+        apps.setApps(list);
+        editor->favorites()->setCatalogs(&apps, nullptr);
+        settle(window, 3);
+
+        const auto named = [&](const QString& name) { return visualNamed(window->contentItem(), name); };
+        const auto click = [&](const QString& name) {
+            auto* button = named(name);
+            return button && button->isVisible() && button->isEnabled() && QMetaObject::invokeMethod(button, "clicked");
+        };
+        bool okay = true;
+        const auto check = [&](bool condition, const char* problem) {
+            if (!condition)
+                qWarning("preview: favorite apps picker: %s", problem);
+            return condition;
+        };
+        const qsizetype before = favorites.items().size();
+        const QString toggle = u"addFavoriteApps"_s;
+        okay = check(editor->favorites()->availableAppCount() == 3, "auxiliary apps should be excluded from count") && okay;
+        okay = check(click(toggle), "could not open the app picker") && okay;
+        settle(window, 4);
+        auto* picker = named(u"favoriteAppPicker"_s);
+        okay = check(picker && picker->isVisible(), "app picker did not open") && okay;
+        if (picker) {
+            const QRectF rect = picker->mapRectToScene(QRectF(QPointF(), picker->size()));
+            okay = check(rect.top() >= 0 && rect.bottom() <= window->height(), "app picker did not scroll into view") && okay;
+        }
+        okay = saveGrab(window, out.filePath(u"favorite-apps-picker.png"_s)) && okay;
+
+        // Filter by pinyin ("jsq" -> 计算器) and add it.
+        auto* filter = named(u"favoriteAppFilter"_s);
+        okay = check(filter != nullptr, "filter box missing") && okay;
+        if (filter) {
+            filter->setProperty("text", u"jsq"_s);
+            settle(window, 3);
+            const QVariantList filtered = editor->favorites()->filterApps(u"jsq"_s);
+            okay = check(filtered.size() == 1 && filtered.first().toMap().value(u"path"_s).toString() == calc.launchPath(),
+                "pinyin filter did not narrow to Calculator") && okay;
+            okay = check(click(u"favoriteAppToggle-0"_s), "could not add filtered app") && okay;
+            settle(window, 3);
+            const qsizetype at = favorites.indexOf(calc.launchPath());
+            okay = check(at >= 0 && favorites.items()[at].kind == Favorite::Kind::App,
+                "Store app was not added as Favorite::Kind::App") && okay;
+            filter->setProperty("text", QString());
+            settle(window, 3);
+        }
+
+        // Toggle portable app and verify it is kept as Kind::App with file path and repickable metadata.
+        okay = check(editor->favorites()->toggleApp(portableApp.launchPath()), "could not add portable app") && okay;
+        settle(window, 3);
+        const qsizetype portAt = favorites.indexOf(portableApp.launchPath());
+        okay = check(portAt >= 0 && favorites.items()[portAt].isPortableApp(),
+            "portable app was not saved as portable Kind::App") && okay;
+        okay = check(editor->favorites()->addAppProgram(extraExe), "could not add standalone exe as app") && okay;
+        okay = check(!editor->favorites()->addAppProgram(plainTxt), "non-program file was accepted as app") && okay;
+        settle(window, 3);
+        okay = check(favorites.items().size() == before + 3, "unexpected favorites count after adding apps") && okay;
+        okay = saveGrab(window, out.filePath(u"favorite-apps-picker-added.png"_s)) && okay;
+
+        // Reload from disk and confirm FolderMenu lists installed and portable apps under its apps filter.
+        {
+            Favorites reloaded(favoritesDir.filePath(u"favorites.json"_s));
+            reloaded.load();
+            okay = check(reloaded.indexOf(calc.launchPath()) >= 0 && reloaded.indexOf(portableApp.launchPath()) >= 0
+                    && reloaded.indexOf(extraExe) >= 0,
+                "reloaded favorites lost added apps") && okay;
+            FolderMenu menu(nullptr, &reloaded);
+            menu.setCatalogs(&apps, nullptr);
+            menu.setGroups(true, false, false);
+            menu.setInlineCounts(FolderMenu::kInlineAll, 0, 0);
+            menu.previewMenu();
+            const auto hasText = [&](const QString& text) {
+                return std::ranges::any_of(menu.entries(), [&](const QVariant& v) {
+                    return v.toMap().value(u"text"_s).toString() == text;
+                });
+            };
+            okay = check(hasText(u"计算器"_s) && hasText(u"终端工具"_s) && hasText(u"QuickNote"_s),
+                "folder menu did not list added installed and portable apps") && okay;
+            menu.setFavoriteKinds({true, true, false, true, true}); // apps off
+            menu.previewMenu();
+            okay = check(!hasText(u"计算器"_s) && !hasText(u"终端工具"_s) && !hasText(u"QuickNote"_s),
+                "folder menu did not filter portable apps under apps kind") && okay;
+        }
+
+        // Toggle off removes cleanly.
+        okay = check(!editor->favorites()->toggleApp(portableApp.launchPath()), "second toggle did not remove portable app") && okay;
+        settle(window, 3);
+        okay = check(favorites.indexOf(portableApp.launchPath()) < 0, "portable app still present after toggle off") && okay;
+        okay = check(click(toggle), "could not close app picker") && okay;
+        settle(window, 2);
+        say(u"favorite apps picker: %1"_s.arg(okay ? u"all checks passed"_s : u"FAILED"_s));
         return finish(window, okay);
     }
 
@@ -6338,6 +6649,196 @@ void checkDialogSearchKeys(IndexService& index, QQmlEngine* engine, const QDir& 
         check(!bar.folderFirst() && toggleText().isEmpty(),
             u"#507: the whole PC, no dialog folder: nothing to narrow to"_s);
     }
+    {
+        // DialogBar Favorites / Recent quick views, Alt+B / Alt+R shortcuts,
+        // navigation history bubbling to row 0 of Recent, privacy gating, and
+        // narrow-width layout check.
+        wchar_t prevRecentEnv[32] {};
+        const DWORD hadPrevRecentEnv = ::GetEnvironmentVariableW(L"WINSHUN_RECENT", prevRecentEnv, 32);
+        ::SetEnvironmentVariableW(L"WINSHUN_RECENT", L"own");
+        const auto restoreRecentEnv = qScopeGuard([&] {
+            ::SetEnvironmentVariableW(L"WINSHUN_RECENT", hadPrevRecentEnv > 0 ? prevRecentEnv : nullptr);
+        });
+
+        QTemporaryDir quickDir;
+        History quickHistory(quickDir.filePath(u"history.tsv"_s));
+        Favorites quickFavorites(quickDir.filePath(u"favorites.json"_s));
+        QStringList favPaths;
+        for (int i = 1; i <= 7; ++i) {
+            const QString folder = QDir::toNativeSeparators(quickDir.filePath(u"收藏目录_%1"_s.arg(i)));
+            QDir().mkpath(folder);
+            favPaths.append(folder);
+            Favorite fav;
+            fav.kind = Favorite::Kind::Folder;
+            fav.path = folder;
+            fav.name = u"收藏目录_%1"_s.arg(i);
+            if (i == 1)
+                fav.keyword = u"sc"_s;
+            quickFavorites.add(fav);
+        }
+        QStringList recentPaths;
+        const qint64 baseTime = QDateTime::currentMSecsSinceEpoch() - 60'000;
+        for (int i = 1; i <= 12; ++i) {
+            const QString folder = QDir::toNativeSeparators(quickDir.filePath(u"最近目录_%1"_s.arg(i)));
+            QDir().mkpath(folder);
+            recentPaths.append(folder);
+            quickHistory.record(folder, baseTime + i * 1000); // 12 is newest
+        }
+        const QString jumpedFolder = QDir::toNativeSeparators(quickDir.filePath(u"刚跳转的项目目录"_s));
+        QDir().mkpath(jumpedFolder);
+
+        QString movedTo;
+        DialogBar quickBar(&search, &quickHistory, &quickFavorites,
+            [&](HWND, std::wstring path, filedialog::Destination) { movedTo = QString::fromStdWString(path); });
+        QQmlComponent quickComp(engine, u"WinShun"_s, u"DialogBarWindow"_s);
+        std::unique_ptr<QObject> quickObj(quickComp.createWithInitialProperties({{u"bar"_s, QVariant::fromValue(&quickBar)}}));
+        auto* quickWin = qobject_cast<QQuickWindow*>(quickObj.get());
+        check(quickWin != nullptr, u"quick-view production DialogBarWindow builds"_s);
+        if (quickWin) {
+            quickBar.setWindow(quickWin);
+            quickWin->resize(760, quickBar.barHeight() + 9 + 5 * quickBar.rowHeight());
+            showOffScreen(quickWin);
+            quickBar.refreshSuggestions();
+            timeout.restart();
+            while ((!quickBar.hasFavorites() || !quickBar.hasRecent()) && timeout.elapsed() < 2000)
+                pump(10);
+            settle(quickWin);
+
+            auto* quickField = visualNamed(quickWin->contentItem(), u"dialogSearchField"_s);
+            auto* quickList = visualNamed(quickWin->contentItem(), u"dialogResults"_s);
+            auto* favBtn = visualNamed(quickWin->contentItem(), u"dialogFavoritesButton"_s);
+            auto* recentBtn = visualNamed(quickWin->contentItem(), u"dialogRecentButton"_s);
+            auto* moreBtn = visualNamed(quickWin->contentItem(), u"dialogMoreButton"_s);
+            check(quickBar.hasFavorites() && quickBar.hasRecent() && favBtn && favBtn->isVisible()
+                    && recentBtn && recentBtn->isVisible() && moreBtn && moreBtn->isVisible(),
+                u"dialog quick-view Favorites and Recent buttons show when sources are populated"_s);
+            if (favBtn && recentBtn && moreBtn && quickList && quickField) {
+                const auto clickBtn = [&](QQuickItem* btn) {
+                    const QPointF at = btn->mapToScene({btn->width() / 2, btn->height() / 2});
+                    const QPointF global = quickWin->mapToGlobal(at);
+                    QMouseEvent move(QEvent::MouseMove, at, global, Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+                    QMouseEvent press(QEvent::MouseButtonPress, at, global, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                    QMouseEvent release(QEvent::MouseButtonRelease, at, global, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+                    QCoreApplication::sendEvent(quickWin, &move);
+                    QCoreApplication::sendEvent(quickWin, &press);
+                    QCoreApplication::sendEvent(quickWin, &release);
+                    pump(20);
+                };
+                const auto moveAway = [&] {
+                    const QPointF at(4, 4);
+                    QMouseEvent away(QEvent::MouseMove, at, quickWin->mapToGlobal(at), Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+                    QCoreApplication::sendEvent(quickWin, &away);
+                    pump(20);
+                };
+                const QPointF favPos = favBtn->mapToScene({0, 0});
+                const QPointF recentPos = recentBtn->mapToScene({0, 0});
+                const QPointF morePos = moreBtn->mapToScene({0, 0});
+                check(favPos.x() + favBtn->width() <= recentPos.x() && recentPos.x() + recentBtn->width() <= morePos.x()
+                        && std::abs(favPos.y() - morePos.y()) < 0.5 && std::abs(recentPos.y() - morePos.y()) < 0.5,
+                    u"Favorites and Recent buttons sit cleanly aligned left of More"_s);
+
+                quickList->setVisible(true);
+                quickList->setHeight(5 * quickBar.rowHeight());
+
+                // Click Favorites button -> isolates all 7 favorites; tip stays muted post-click.
+                clickBtn(favBtn);
+                settle(quickWin);
+                auto* barTip = quickWin->findChild<QObject*>(u"dialogBarTip"_s);
+                check(quickBar.quickView() == DialogBar::FavoritesView && quickBar.results()->count() == 7
+                        && !quickBar.tags().isEmpty() && quickBar.tags().first() == DialogBar::tr("收藏 · %1").arg(u"sc"_s)
+                        && (!barTip || !barTip->property("shown").toBool()),
+                    u"clicking Favorites shows only favorites with their tags and keeps tooltip muted"_s);
+                moveAway();
+                settle(quickWin);
+                check(saveGrab(quickWin, output.filePath(u"dialog-quickview-favorites.png"_s)),
+                    u"render dialog bar in Favorites quick view"_s);
+
+                // Click Recent button -> switches directly to all 12 recent folders (newest first).
+                clickBtn(recentBtn);
+                settle(quickWin);
+                check(quickBar.quickView() == DialogBar::RecentView && quickBar.results()->count() == 12
+                        && quickBar.results()->pathAt(0).compare(recentPaths.last(), Qt::CaseInsensitive) == 0,
+                    u"clicking Recent shows all 12 recent folders newest first"_s);
+                moveAway();
+                settle(quickWin);
+                check(saveGrab(quickWin, output.filePath(u"dialog-quickview-recent.png"_s)),
+                    u"render dialog bar in Recent quick view"_s);
+
+                // Click Recent button again -> toggles back to All view (7 favorites + 10 capped recent + any open explorer/clipboard).
+                clickBtn(recentBtn);
+                moveAway();
+                settle(quickWin);
+                check(quickBar.quickView() == DialogBar::AllView && quickBar.results()->count() >= 17,
+                    u"clicking active Recent toggles back to mixed All suggestions"_s);
+                check(saveGrab(quickWin, output.filePath(u"dialog-quickview-all.png"_s)),
+                    u"render dialog bar in All view with quick-view buttons"_s);
+
+                // Keyboard Alt+B / Alt+R toggle views cleanly.
+                quickField->forceActiveFocus();
+                const auto quickKey = [&](int code, Qt::KeyboardModifiers mods = {}) {
+                    QKeyEvent ev(QEvent::KeyPress, code, mods);
+                    QCoreApplication::sendEvent(quickWin, &ev);
+                };
+                quickKey(Qt::Key_B, Qt::AltModifier);
+                settle(quickWin);
+                check(quickBar.quickView() == DialogBar::FavoritesView, u"Alt+B activates Favorites view"_s);
+                quickKey(Qt::Key_R, Qt::AltModifier);
+                settle(quickWin);
+                check(quickBar.quickView() == DialogBar::RecentView, u"Alt+R switches to Recent view"_s);
+                quickKey(Qt::Key_R, Qt::AltModifier);
+                settle(quickWin);
+                check(quickBar.quickView() == DialogBar::AllView, u"Alt+R again returns to All view"_s);
+
+                // Typing exits quick view immediately (no modal trap); clicking Favorites clears query.
+                quickBar.toggleQuickView(DialogBar::RecentView);
+                quickBar.setQuery(u"测试"_s);
+                settle(quickWin);
+                check(quickBar.quickView() == DialogBar::AllView && quickBar.query() == u"测试"_s,
+                    u"typing exits quick view into normal search"_s);
+                clickBtn(favBtn);
+                settle(quickWin);
+                check(quickBar.quickView() == DialogBar::FavoritesView && quickBar.query().isEmpty(),
+                    u"clicking Favorites while typed clears query and opens Favorites"_s);
+
+                // Navigating to a folder via DialogBar records History and immediately bubbles it to row 0 of Recent.
+                QWindow dummyDialogWin;
+                dummyDialogWin.create(); // never shown: follow() leaves quickWin offscreen
+                quickBar.setDialog(reinterpret_cast<HWND>(dummyDialogWin.winId()));
+                quickBar.setQuery(jumpedFolder + u"\\"_s);
+                timeout.restart();
+                while ((quickBar.results()->count() == 0
+                           || quickBar.results()->pathAt(0).compare(jumpedFolder, Qt::CaseInsensitive) != 0)
+                    && timeout.elapsed() < 2000)
+                    pump(10);
+                quickBar.choose(0);
+                check(movedTo.compare(jumpedFolder, Qt::CaseInsensitive) == 0,
+                    u"DialogBar choose invokes mover with target folder"_s);
+                quickBar.setDialog(nullptr);
+                showOffScreen(quickWin);
+                quickBar.toggleQuickView(DialogBar::RecentView);
+                settle(quickWin);
+                check(quickBar.results()->count() > 0
+                        && quickBar.results()->pathAt(0).compare(jumpedFolder, Qt::CaseInsensitive) == 0
+                        && quickHistory.items().constFirst().compare(jumpedFolder, Qt::CaseInsensitive) == 0,
+                    u"navigating via DialogBar records History and places the folder at row 0 of Recent"_s);
+
+                // Narrow bar width (480 px): buttons stay inside and input keeps generous width.
+                quickWin->resize(480, quickBar.barHeight() + 9 + 5 * quickBar.rowHeight());
+                settle(quickWin);
+                check(quickField->width() >= 140
+                        && moreBtn->mapToScene({moreBtn->width(), 0}).x() <= quickWin->width(),
+                    u"narrow 480 px dialog bar preserves input width and keeps buttons inside"_s);
+                check(saveGrab(quickWin, output.filePath(u"dialog-quickview-narrow.png"_s)),
+                    u"render narrow 480 px dialog bar with quick-view buttons"_s);
+
+                // Privacy: disabling Recent hides its button and leaves RecentView.
+                quickBar.setSuggestionSources({true, true, true, false});
+                settle(quickWin);
+                check(!quickBar.hasRecent() && !recentBtn->isVisible() && quickBar.quickView() == DialogBar::AllView,
+                    u"disabling Recent source hides Recent button and exits Recent view"_s);
+            }
+        }
+    }
     QFile report(output.filePath(u"dialog-navigation.json"_s));
     check(report.open(QIODevice::WriteOnly), u"write the dialog regression report"_s);
     if (report.isOpen()) {
@@ -6884,7 +7385,7 @@ bool checkShortcutPanels(QQmlEngine* engine, const QDir& output)
                 check(ctxMenu->isVisible(), u"launcher: multi-select context menu opens"_s);
                 settle(ctxMenu);
                 saveGrab(ctxMenu, output.filePath(u"context-menu-multi-recycle.png"_s));
-                QMetaObject::invokeMethod(window, "closeContextMenu");
+                QMetaObject::invokeMethod(window, "closeContextMenu", Q_ARG(QVariant, false));
                 settle(window);
             }
             // Footer's clear-history button uses Phosphor's broom at the same icon size
@@ -15477,6 +15978,52 @@ bool checkUnindexedDrives(QQmlEngine* qml, const QDir& output)
     launcher.stopLeftOut();
     check(u"walk_stopped"_s, waitFor([&] { return !launcher.busy(); }, 5000));
 
+    // 7. Content scope empty search also surfaces unindexed local disks (e.g.
+    // D: missing at boot), pointing to 搜索范围… without a name-only walk button.
+    launcher.setContentOptions(true, {u"txt"_s}, ContentSizeLimits {}, false, false);
+    launcher.setScope(Launcher::Content);
+    launcher.setExcludedFolders({}, {}, false, QStringList {});
+    check(u"content_searched"_s, searchFor(nowhere()) && waitFor(emptyShown));
+    const QString expectedContentDisk = u"%1 盘没收录"_s.arg(disk.left(1));
+    const auto findContentDiskHint = [&]() -> QVariantMap {
+        for (const QVariant& h : launcher.leftOutHints()) {
+            const QVariantMap m = h.toMap();
+            if (m.value(u"text"_s).toString() == expectedContentDisk)
+                return m;
+        }
+        return {};
+    };
+    check(u"content_disk_named"_s, waitFor([&] { return !findContentDiskHint().isEmpty(); }, 5000));
+    const QVariantMap contentHint = findContentDiskHint();
+    report.insert(u"content_disk_hint"_s, QJsonObject::fromVariantMap(contentHint));
+    check(u"content_disk_to_settings"_s, contentHint.value(u"kind"_s).toString() == u"scope-settings"_s
+        && contentHint.value(u"action"_s).toString() == u"搜索范围…"_s
+        && contentHint.value(u"kind2"_s).toString().isEmpty());
+    check(u"content_disk_in_empty_state"_s, waitFor([&] {
+        const QVariantList shown = window->property("emptyShownHints").toList();
+        return std::ranges::any_of(shown, [&](const QVariant& h) {
+            return h.toMap().value(u"text"_s).toString() == expectedContentDisk;
+        });
+    }, 3000));
+
+    // 8. VolumeNotifier catches silent drive arrivals via DBT_DEVNODES_CHANGED
+    // when GetLogicalDrives() changes, and ignores unrelated PnP events.
+    {
+        DWORD fakeMask = 1u << 2; // C: only
+        int changes = 0;
+        VolumeNotifier::Callbacks cb;
+        cb.volumesChanged = [&] { ++changes; };
+        cb.driveMask = [&] { return fakeMask; };
+        VolumeNotifier notifier(nullptr, std::move(cb));
+        notifier.handle(DBT_DEVNODES_CHANGED, 0);
+        check(u"devnodes_unchanged_ignored"_s, changes == 0);
+        fakeMask |= (1u << 3); // D: mounts without DBT_DEVTYP_VOLUME
+        notifier.handle(DBT_DEVNODES_CHANGED, 0);
+        check(u"devnodes_arrival_detected"_s, changes == 1);
+        notifier.handle(DBT_DEVNODES_CHANGED, 0);
+        check(u"devnodes_repeat_ignored"_s, changes == 1);
+    }
+
     window->hide();
     index.shutdown();
     report.insert(u"passed"_s, passed);
@@ -21019,7 +21566,8 @@ int runRuntime(const QStringList& args)
 
 bool wanted(const QStringList& args)
 {
-    return args.contains(kFlag) || args.contains(kSettingsFlag) || args.contains(kResultsFlag) || args.contains(kAiCardsFlag) || args.contains(kRuntimeFlag);
+    return args.contains(kFlag) || args.contains(kSettingsFlag) || args.contains(kResultsFlag) || args.contains(kAiCardsFlag)
+        || args.contains(kPluginUiFlag) || args.contains(kRuntimeFlag);
 }
 
 void note(const QString& line)
@@ -21034,7 +21582,12 @@ void prepare(const QStringList& args)
     if (args.contains(kRuntimeFlag))
         qputenv("QT_D3D_NO_VBLANK_THREAD", "1"); // the production startup's renderer setting
     const bool resultsMode = args.contains(kResultsFlag);
-    const QString folder = valueAfter(args, args.contains(kRuntimeFlag) ? kRuntimeFlag : resultsMode ? kResultsFlag : args.contains(kAiCardsFlag) ? kAiCardsFlag : kSettingsFlag);
+    const QString folder = valueAfter(args,
+        args.contains(kRuntimeFlag) ? kRuntimeFlag
+            : resultsMode ? kResultsFlag
+            : args.contains(kAiCardsFlag) ? kAiCardsFlag
+            : args.contains(kPluginUiFlag) ? kPluginUiFlag
+            : kSettingsFlag);
     if (!folder.isEmpty()) {
         QDir().mkpath(folder);
         g_logPath = QDir(folder).filePath(u"preview.log"_s);
@@ -21051,7 +21604,8 @@ void prepare(const QStringList& args)
     }
     const bool webForm = args.contains(u"--web-form"_s);
     // --renderer d3d11: the window as the desktop shows it (for counting edge pixels), not the software renderer's.
-    const bool nativeWeb = (webForm || args.contains(kFlag) || args.contains(QString(kSettingsFlag)) || args.contains(kAiCardsFlag) || args.contains(kRuntimeFlag))
+    const bool nativeWeb = (webForm || args.contains(kFlag) || args.contains(QString(kSettingsFlag)) || args.contains(kAiCardsFlag)
+        || args.contains(kPluginUiFlag) || args.contains(kRuntimeFlag))
         && valueAfter(args, u"--renderer") == u"d3d11";
     if (nativeWeb)
         qputenv("QSG_RHI_BACKEND", "d3d11");
@@ -21076,6 +21630,7 @@ int run(const QStringList& args)
     const bool settingsMode = args.contains(kSettingsFlag);
     const bool resultsMode = args.contains(kResultsFlag);
     const bool cardsMode = args.contains(kAiCardsFlag);
+    const bool pluginUiMode = args.contains(kPluginUiFlag);
     const bool runtimeMode = args.contains(kRuntimeFlag);
     // --style fluent|brand|tactile: every preview in that 界面风格.
     SystemTheme::setUiStyle(valueAfter(args, u"--style", u"fluent"_s));
@@ -21088,7 +21643,7 @@ int run(const QStringList& args)
             && QDir::cleanPath(folder.absolutePath()).compare(QDir::cleanPath(QDir::tempPath()), Qt::CaseInsensitive) == 0)
             QDir(profile).removeRecursively();
     });
-    if (valueAfter(args, runtimeMode ? kRuntimeFlag : resultsMode ? kResultsFlag : cardsMode ? kAiCardsFlag : settingsMode ? kSettingsFlag : kFlag).isEmpty()) {
+    if (valueAfter(args, runtimeMode ? kRuntimeFlag : resultsMode ? kResultsFlag : cardsMode ? kAiCardsFlag : pluginUiMode ? kPluginUiFlag : settingsMode ? kSettingsFlag : kFlag).isEmpty()) {
         std::fprintf(stderr, "usage: WinShun --preview-plugins <file.png> [--dark] [--scale 1.5] [--dialog | --dialog-allow | --dialog-aside] [--updates] [--log-many] [--page ai] [--elevated] [--open] [--gallery-check]\n"
                              "       WinShun --preview-settings <folder> [--dark] [--scale 1.5] [--tree] [--edges] [--renderer d3d11] [--builtins] [--open]\n");
         return 2;
@@ -21097,7 +21652,7 @@ int run(const QStringList& args)
     g_edges = args.contains(u"--edges"_s) || args.contains(u"--tree"_s);
     QGuiApplication::styleHints()->setColorScheme(args.contains(u"--dark"_s) ? Qt::ColorScheme::Dark : Qt::ColorScheme::Light);
     SystemTheme::setBackdropAvailable(false); // plain colours, as a window without Mica
-    return runtimeMode ? runRuntime(args) : resultsMode ? runResults(args) : cardsMode ? runAiCards(args) : settingsMode ? runSettings(args) : runPlugins(args);
+    return runtimeMode ? runRuntime(args) : resultsMode ? runResults(args) : cardsMode ? runAiCards(args) : pluginUiMode ? runPluginUi(args) : settingsMode ? runSettings(args) : runPlugins(args);
 }
 
 } // namespace ws::preview

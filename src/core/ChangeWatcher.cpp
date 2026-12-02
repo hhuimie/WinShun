@@ -109,7 +109,7 @@ std::unique_ptr<Watch> openWatch(const std::wstring& root, bool writes)
     auto w = std::make_unique<Watch>();
     w->root = root;
     w->filter = writes ? kNotifyFilter | kWriteFilter : kNotifyFilter;
-    const std::wstring dirPath = root + L'\\';
+    const std::wstring dirPath = root.starts_with(L"\\\\") ? root + L'\\' : win32::longPath(root + L'\\');
     w->dir.reset(::CreateFileW(dirPath.c_str(), FILE_LIST_DIRECTORY, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
         nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED, nullptr));
     if (!w->dir.valid())
@@ -149,7 +149,9 @@ ChangeWatcher::~ChangeWatcher()
 std::size_t ChangeWatcher::bufferBytes(const std::wstring& root)
 {
     // GetDriveTypeW reads the drive letters this process sees: no disk is touched.
-    const bool volume = root.size() == 2 && root[1] == L':' && ::GetDriveTypeW((root + L'\\').c_str()) != DRIVE_REMOTE;
+    const bool drive = root.size() == 2 && root[1] == L':';
+    const bool guidVolume = root.starts_with(LR"(\\?\Volume{)") && root.ends_with(L'}');
+    const bool volume = (drive || guidVolume) && ::GetDriveTypeW((root + L'\\').c_str()) != DRIVE_REMOTE;
     return volume ? kVolumeBufferBytes : kBufferBytes;
 }
 
@@ -163,6 +165,17 @@ void ChangeWatcher::setRoots(std::vector<std::wstring> roots, std::vector<Fallba
     std::unique_lock lock(m_mutex);
     m_wanted = std::move(roots);
     m_instead = std::move(instead);
+    const std::uint64_t ticket = ++m_requested;
+    ::SetEvent(m_wake);
+    m_applied.wait(lock, [&] { return m_done >= ticket; });
+}
+
+void ChangeWatcher::setTell(Tell tell)
+{
+    std::unique_lock lock(m_mutex);
+    if (m_tell == tell)
+        return;
+    m_tell = tell;
     const std::uint64_t ticket = ++m_requested;
     ::SetEvent(m_wake);
     m_applied.wait(lock, [&] { return m_done >= ticket; });
@@ -194,13 +207,17 @@ void ChangeWatcher::run(std::stop_token stop)
     const auto apply = [&] {
         std::vector<std::wstring> wanted;
         std::vector<Fallback> instead;
+        Tell tell = Tell::Names;
         std::uint64_t ticket = 0;
         {
             std::lock_guard lock(m_mutex);
             wanted = m_wanted;
             instead = m_instead;
+            tell = m_tell;
             ticket = m_requested;
         }
+        const bool writes = tell == Tell::Writes;
+        const DWORD wantedFilter = writes ? kNotifyFilter | kWriteFilter : kNotifyFilter;
         // What is not asked for any more goes first, before anything is
         // opened (which may take a while on a share): a volume being ejected
         // is let go of at once.
@@ -216,7 +233,8 @@ void ChangeWatcher::run(std::stop_token stop)
             w->cancel(); // then the handle closes: the volume can go
             return true;
         });
-        // In the order wanted, those watched already kept as they are.
+        // In the order wanted, those watched already kept as they are (re-armed
+        // in place if the filter changed between Names and Writes).
         std::vector<std::unique_ptr<Watch>> next;
         const auto take = [&](const std::wstring& path) {
             if (std::any_of(next.begin(), next.end(), [&](const auto& w) { return w->root == path; }))
@@ -225,11 +243,19 @@ void ChangeWatcher::run(std::stop_token stop)
                 return false;
             for (auto& w : watches) {
                 if (w && w->root == path) {
+                    if (w->filter != wantedFilter) {
+                        // ReadDirectoryChangesW binds CompletionFilter to the
+                        // directory handle on the first call; switching
+                        // between Names and Writes requires a fresh handle.
+                        w->cancel();
+                        w.reset();
+                        break;
+                    }
                     next.push_back(std::move(w));
                     return true;
                 }
             }
-            if (auto w = openWatch(path, m_tell == Tell::Writes)) {
+            if (auto w = openWatch(path, writes)) {
                 next.push_back(std::move(w));
                 return true;
             }

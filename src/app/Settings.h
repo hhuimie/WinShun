@@ -1,5 +1,6 @@
 #pragma once
 
+#include "ClipboardKeys.h"
 #include "ContentIndex.h"
 #include "Crawler.h"
 #include "RowActions.h"
@@ -583,6 +584,11 @@ struct Settings {
     // folderVerifyEvery, at least 60 times as long as the last one took); 0:
     // only when Win顺 starts.
     int folderVerifyHours = 24;
+    // GitHub #532: whether directory links pointing to a folder already on an
+    // indexed disk are automatically walked under their link paths too. False
+    // by default so files appear once at their real path (links to unindexed
+    // drives/volumes/shares and folders explicitly added to indexFolders still work).
+    bool followIndexedLinks = false;
     // The note under the results that only the chosen folders are indexed
     // (Launcher) was closed with 不再提示, or its button taken: not shown again.
     bool folderHintDismissed = false;
@@ -689,6 +695,9 @@ struct Settings {
     // Into a program run as administrator, the index service's helper
     // presses the paste keys (GitHub #277); needs that service.
     bool clipboardPasteElevated = true;
+    // Customizable keys inside the clipboard window (GitHub #530):
+    // Clipboard/Keys/<id>, only those not at their default; empty is no key.
+    ClipboardKeys clipboardKeys;
 
     // [Taskbar]: Win顺 in the place of Windows' search (see taskbar::)
     bool taskbarWinS = false; // Win+S opens it over the taskbar, instead of Windows' search (see winv::)

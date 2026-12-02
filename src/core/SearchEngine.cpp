@@ -1346,6 +1346,8 @@ SearchResult favoriteResult(const Favorite& f, const AppList* apps, const PlaceL
     case Favorite::Kind::App:
         if (const AppInfo* app = apps ? findApp(*apps, f.path) : nullptr)
             r = fromApp(*app, false);
+        else if (f.isPortableApp())
+            r = {.path = f.path, .app = AppKind::Desktop, .elevatable = true, .target = f.path};
         else
             r = {.path = f.path, .missing = true, .app = AppKind::Desktop};
         break;
@@ -1435,8 +1437,11 @@ quint64 SearchEngine::submit(Request request)
     const Lane lane = laneOf(request);
     leaveBehind(now);
     m_latest.store(id);
-    if (lane == Lane::Names && request.nameSet == NameSet::Shown)
+    if ((lane == Lane::Names && request.nameSet == NameSet::Shown)
+        || (lane == Lane::Scans && request.scope == Scope::Content && !request.contentIndexedOnly
+            && request.contentSet == ContentSet::Listed)) {
         m_latestNames.store(id);
+    }
     for (std::optional<Job>& pending : m_pending)
         pending.reset(); // one waiting on the other lane is old now too
     m_pending[static_cast<std::size_t>(lane)] = Job {id, std::move(request), now};
@@ -2465,7 +2470,7 @@ LeftOutDrives SearchEngine::unindexedDrives()
         const std::wstring_view letter(root, 2);
         if (std::any_of(indexed.begin(), indexed.end(), [&](const std::wstring& r) { return win32::equalsIgnoreCase(r, letter); }))
             continue;
-        if (type == DRIVE_FIXED && !isExternalVolume(letter)) {
+        if (!isExternalVolume(letter)) {
             // Not its label: reading it could wake a disk asleep, with every
             // few keys. Not a subst drive's letter: a folder of another
             // drive ("\??\C:\work"), not a disk.
@@ -3402,6 +3407,12 @@ void SearchEngine::runContentSearch(const Job& job)
         }
     }
     flush(true);
+    if (!request.contentIndexedOnly && request.contentSet == ContentSet::Listed && !isStale(job.id)
+        && found.load() < request.maxContentResults) {
+        std::lock_guard lock(m_mutex);
+        m_drivesFor = job.id;
+        m_cv.notify_all();
+    }
     enter("giving its memory back");
     candidates = decltype(candidates)(); // free them before compacting (`= {}` keeps the capacity)
     ::HeapCompact(::GetProcessHeap(), 0); // return the scan's scratch memory to the OS

@@ -94,7 +94,8 @@ Window {
             captureKeys: window.editor.screenshotHotkeys.join(" / "),
             folderTyping: true,
             intoField: false,
-            plainByDefault: window.editor.clipboardPlainByDefault
+            plainByDefault: window.editor.clipboardPlainByDefault,
+            clipKeys: window.editor.clipboardKeys
         }
         const sections = []
         for (const where of ["global", "launcher", "clipboard"]) {
@@ -4160,6 +4161,23 @@ Window {
                     ]
                 }
 
+                SettingRow { // GitHub #532
+                    id: followIndexedLinksRow
+                    shown: !window.editor.foldersInEffect
+                    title: qsTr("自动收录指向已索引磁盘的目录链接")
+                    description: qsTr("默认只按真实位置收录，不重复显示别名路径；指向未索引磁盘或共享的链接仍会自动收录。需要个别别名路径时，在上方“索引的文件夹”单独添加即可")
+                    tip: qsTr("打开后，mklink 等创建的目录联接和符号链接会同时按链接路径收录（不含系统隐藏链接、循环链接和 node_modules 等工具目录）；不额外占用目标目录句柄")
+                    keywords: qsTr("链接;联接;目录链接;符号链接;别名;重复;mklink;junction;symlink;reparse").split(";")
+
+                    ToggleSwitch {
+                        objectName: "followIndexedLinksToggle"
+                        dpr: window.dpr
+                        checked: window.editor.followIndexedLinks
+                        Accessible.name: qsTr("自动收录指向已索引磁盘的目录链接")
+                        onToggled: (on) => window.editor.followIndexedLinks = on
+                    }
+                }
+
                 SettingRow {
                     id: folderVerifyRow
                     sub: true
@@ -4675,66 +4693,197 @@ Window {
                     objectName: "indexServiceRow"
                     sub: true
 
-                    // A portable copy has no installer to register the service:
-                    // done from here, as administrator (UAC asks once).
-                    // An account that cannot install it (not an administrator's,
-                    // GitHub #52) gets the reason instead of the buttons. An
-                    // installed copy's comes with the installer; where it is not
-                    // there after all (no folder safe enough for it, GitHub
-                    // #504), in an unsafe place or older, the row is here too.
-                    shown: window.editor.isPortable || window.editor.indexServiceShipped
-                           && (!window.editor.indexServiceInstalled || window.editor.indexServiceUnsafeLocation
-                               || window.editor.indexServiceUpdatable)
-                    title: qsTr("索引服务")
-                    keywords: qsTr("便携;安装服务;更新服务;卸载服务;索引服务;没有管理员权限;装不了;portable;service").split(";")
-                    description: window.editor.indexServiceInstalled && window.editor.indexServiceUnsafeLocation
-                                 ? (window.editor.indexServiceInstallable
-                                    ? qsTr("索引服务装在一个别的程序能改动的位置，有安全风险。点“修复”把它移到受保护的位置（需要管理员权限一次）")
-                                    : qsTr("索引服务装在一个别的程序能改动的位置，有安全风险。请让管理员打开 Win顺 的设置，点“修复”。"))
-                                 : !window.editor.indexServiceInstallable
-                                 ? (window.editor.indexServiceInstalled
-                                    ? qsTr("已安装 Windows 服务“Win顺 索引服务”，它替普通权限的 Win顺 读取主文件表。这个账户不是管理员，不能卸载它")
-                                    : window.editor.foldersInEffect
-                                    ? qsTr("你在这台电脑上没有管理员权限，装不了索引服务。Win顺 会索引你选的文件夹，并定时核对")
-                                    : qsTr("你在这台电脑上没有管理员权限，装不了索引服务。Win顺 按文件夹遍历整个磁盘"))
-                                 : window.editor.indexServiceUpdatable
-                                 ? qsTr("索引服务还是 %1 版，比这份 Win顺 旧，有些功能用不上。点“更新索引服务”，Windows 会请你确认一次").arg(window.editor.indexServiceVersion)
-                                 : window.editor.indexServiceInstalled
-                                 ? qsTr("已安装 Windows 服务“Win顺 索引服务”，它替普通权限的 Win顺 读取主文件表")
-                                 : qsTr("安装一个 Windows 服务，替普通权限的 Win顺 读取主文件表，建索引快得多；需要管理员权限一次")
-                    bodyShown: window.editor.indexServiceMessage.length > 0
+                    // Always shown under 索引方式 so every install mode sees
+                    // whether the Windows index service is installed, running,
+                    // stopped, disabled, unreachable, outdated or absent, with
+                    // one-click recovery whenever WinShunService.exe ships here
+                    // and the account is an administrator (GitHub #21, #52, #504).
+                    readonly property bool installed: window.editor.indexServiceInstalled
+                    readonly property bool shipped: window.editor.indexServiceShipped
+                    readonly property bool canManage: window.editor.indexServiceInstallable && shipped
+                    readonly property bool unsafe: installed && window.editor.indexServiceUnsafeLocation
+                    readonly property bool disabled: installed && !unsafe && window.editor.indexServiceState === "disabled"
+                    readonly property bool stopped: installed && !unsafe && window.editor.indexServiceState === "stopped"
+                    readonly property bool starting: installed && !unsafe && window.editor.indexServiceState === "starting"
+                    readonly property bool unreachable: installed && !unsafe && !disabled && !stopped && !starting
+                                                        && window.editor.indexServiceUnreachable
+                    readonly property bool updatable: installed && !unsafe && !disabled && !stopped && !starting
+                                                      && !unreachable && window.editor.indexServiceUpdatable
+                    readonly property bool healthy: installed && !unsafe && !disabled && !stopped && !starting
+                                                    && !unreachable && !updatable
+                    readonly property bool active: healthy && window.editor.indexAccessEffective === "service"
+                    readonly property string ver: window.editor.indexServiceVersion
 
-                    FlatButton {
-                        dpr: window.dpr
-                        // Install, or, when the service is in a place a non-administrator
-                        // could change, repair it (reinstall into a protected folder).
-                        visible: window.editor.indexServiceInstallable
-                                 && (!window.editor.indexServiceInstalled || window.editor.indexServiceUnsafeLocation)
-                        text: window.editor.indexServiceInstalled && window.editor.indexServiceUnsafeLocation
-                              ? qsTr("修复") : qsTr("安装索引服务…")
-                        enabled: !window.editor.indexServiceBusy
-                        onClicked: window.editor.installIndexService()
+                    readonly property string statusTone: window.editor.indexServiceBusy || starting || updatable ? "busy"
+                                                       : unsafe || disabled || stopped || unreachable ? "warn"
+                                                       : installed ? "ok"
+                                                       : "idle"
+                    readonly property string statusLabel: window.editor.indexServiceBusy ? qsTr("处理中…")
+                                                        : unsafe ? qsTr("位置不安全")
+                                                        : disabled ? qsTr("已停用")
+                                                        : stopped ? qsTr("未运行")
+                                                        : starting ? qsTr("正在启动…")
+                                                        : unreachable ? qsTr("连接异常")
+                                                        : updatable ? qsTr("有新版本")
+                                                        : installed ? qsTr("已安装 · 运行中")
+                                                        : qsTr("未安装")
+                    readonly property color statusDotColor: statusTone === "ok" ? Theme.success
+                                                          : statusTone === "warn" ? Theme.caution
+                                                          : statusTone === "busy" ? Theme.accent
+                                                          : Theme.faint
+                    readonly property color statusTextColor: statusTone === "ok" ? Theme.success
+                                                           : statusTone === "warn" ? Theme.caution
+                                                           : statusTone === "busy" ? Theme.accent
+                                                           : Theme.subtext
+
+                    readonly property string primaryActionText: !canManage ? ""
+                                                              : unsafe ? qsTr("修复")
+                                                              : disabled ? qsTr("启用并启动")
+                                                              : stopped ? qsTr("启动服务")
+                                                              : unreachable ? qsTr("修复并重启")
+                                                              : updatable ? qsTr("更新索引服务")
+                                                              : !installed ? qsTr("安装索引服务…")
+                                                              : ""
+                    readonly property bool showPrimaryAction: primaryActionText.length > 0
+                    // An installed copy's service goes with Win顺 when uninstalled.
+                    readonly property bool showUninstallAction: window.editor.isPortable && canManage
+                                                                && installed && !unsafe
+                    readonly property bool hasActionButton: showPrimaryAction || showUninstallAction
+
+                    title: qsTr("索引服务")
+                    keywords: qsTr("便携;安装服务;更新服务;卸载服务;索引服务;启动服务;停用;修复;服务状态;运行中;只为我安装;没有管理员权限;装不了;portable;service").split(";")
+                    values: {
+                        const list = [statusLabel]
+                        if (showPrimaryAction)
+                            list.push(primaryActionText)
+                        if (showUninstallAction)
+                            list.push(qsTr("卸载索引服务"))
+                        return list
                     }
-                    FlatButton {
-                        dpr: window.dpr
-                        // This copy's own service, older than it: --install upgrades it in place.
-                        visible: window.editor.indexServiceUpdatable
-                        text: qsTr("更新索引服务")
-                        enabled: !window.editor.indexServiceBusy
-                        onClicked: window.editor.installIndexService()
+                    description: {
+                        if (unsafe) {
+                            if (canManage)
+                                return qsTr("索引服务装在一个别的程序能改动的位置，有安全风险。点“修复”把它移到受保护的位置（需要管理员权限一次）")
+                            if (window.editor.indexServiceInstallable)
+                                return qsTr("索引服务装在一个别的程序能改动的位置，有安全风险。请从安装该服务的 Win顺 点“修复”，或改用为所有用户安装")
+                            return qsTr("索引服务装在一个别的程序能改动的位置，有安全风险。请让管理员打开 Win顺 的设置，点“修复”。")
+                        }
+                        if (disabled) {
+                            if (canManage)
+                                return qsTr("“Win顺 索引服务”已被停用（可能被优化或安全软件关闭）。点“启用并启动”恢复它（需要管理员权限一次）")
+                            if (window.editor.indexServiceInstallable)
+                                return qsTr("“Win顺 索引服务”已被停用。可在 Windows“服务”里改回自动启动并启动它")
+                            return qsTr("“Win顺 索引服务”已被停用。需要管理员重新启用它")
+                        }
+                        if (stopped) {
+                            if (canManage)
+                                return qsTr("已安装“Win顺 索引服务”，但当前未运行。点“启动服务”重新启动（需要管理员权限一次）")
+                            if (window.editor.indexServiceInstallable)
+                                return qsTr("已安装“Win顺 索引服务”，但当前未运行。可在 Windows“服务”里启动它")
+                            return qsTr("已安装“Win顺 索引服务”，但当前未运行。需要管理员启动它")
+                        }
+                        if (starting)
+                            return qsTr("“Win顺 索引服务”正在启动，就绪后自动接管磁盘索引")
+                        if (unreachable) {
+                            if (canManage)
+                                return qsTr("“Win顺 索引服务”正在运行，但无法连接或版本不匹配。点“修复并重启”重新注册并启动（需要管理员权限一次）")
+                            if (window.editor.indexServiceInstallable)
+                                return qsTr("“Win顺 索引服务”正在运行，但无法连接或版本不匹配。请重新运行安装程序修复")
+                            return qsTr("“Win顺 索引服务”正在运行，但无法连接或版本不匹配。请让管理员修复或重装 Win顺")
+                        }
+                        if (updatable)
+                            return qsTr("索引服务还是 %1 版，比这份 Win顺 旧，有些功能用不上。点“更新索引服务”，Windows 会请你确认一次").arg(ver)
+                        if (installed) {
+                            if (!window.editor.isPortable && shipped) {
+                                if (!active)
+                                    return qsTr("已随安装版装好并运行，无需手动安装；上方选“自动”或“索引服务”时生效")
+                                return ver.length > 0
+                                    ? qsTr("已随安装版装好并运行（%1），无需手动安装；随 Win顺 卸载时一并移除").arg(ver)
+                                    : qsTr("已随安装版装好并运行，无需手动安装；随 Win顺 卸载时一并移除")
+                            }
+                            if (window.editor.isPortable && !window.editor.indexServiceInstallable)
+                                return qsTr("已安装 Windows 服务“Win顺 索引服务”，它替普通权限的 Win顺 读取主文件表。这个账户不是管理员，不能卸载它")
+                            return qsTr("已安装 Windows 服务“Win顺 索引服务”，它替普通权限的 Win顺 读取主文件表")
+                        }
+                        if (!window.editor.indexServiceInstallable) {
+                            return window.editor.foldersInEffect
+                                ? qsTr("你在这台电脑上没有管理员权限，装不了索引服务。Win顺 会索引你选的文件夹，并定时核对")
+                                : qsTr("你在这台电脑上没有管理员权限，装不了索引服务。Win顺 按文件夹遍历整个磁盘")
+                        }
+                        if (!shipped) {
+                            return window.editor.isPortable
+                                ? qsTr("当前目录缺少 WinShunService.exe，无法安装索引服务，请重新解压完整便携版")
+                                : qsTr("当前为“只为我安装”，不含索引服务。如需全盘高速索引，请先卸载此份 Win顺，再重装并选“为所有用户安装”")
+                        }
+                        return qsTr("安装一个 Windows 服务，替普通权限的 Win顺 读取主文件表，建索引快得多；需要管理员权限一次")
                     }
-                    FlatButton {
-                        dpr: window.dpr
-                        // An installed copy's goes with it, when it is uninstalled.
-                        visible: window.editor.isPortable && window.editor.indexServiceInstallable
-                                 && window.editor.indexServiceInstalled && !window.editor.indexServiceUnsafeLocation
-                        text: qsTr("卸载索引服务")
-                        enabled: !window.editor.indexServiceBusy
-                        onClicked: window.editor.uninstallIndexService()
+                    bodyShown: indexServiceRow.hasActionButton || window.editor.indexServiceMessage.length > 0
+
+                    Item {
+                        id: indexServiceStatus
+                        objectName: "indexServiceStatus"
+                        readonly property string label: indexServiceRow.statusLabel
+                        readonly property string tone: indexServiceRow.statusTone
+                        anchors.verticalCenter: parent.verticalCenter
+                        visible: indexServiceRow.statusLabel.length > 0
+                        width: Theme.snapUp(serviceStatusRow.implicitWidth, window.dpr)
+                        height: Theme.snapUp(serviceStatusRow.implicitHeight, window.dpr)
+
+                        Row {
+                            id: serviceStatusRow
+                            spacing: 6
+
+                            Rectangle {
+                                y: Theme.snap((serviceStatusText.implicitHeight - height) / 2, window.dpr)
+                                width: 8
+                                height: 8
+                                radius: Theme.pillRadius(width)
+                                color: indexServiceRow.statusDotColor
+
+                                SequentialAnimation on opacity {
+                                    running: (window.editor.indexServiceBusy || indexServiceRow.starting)
+                                             && SystemTheme.animations && window.visible
+                                    loops: Animation.Infinite
+                                    alwaysRunToEnd: true
+                                    NumberAnimation { to: 0.3; duration: 600; easing.type: Easing.InOutSine }
+                                    NumberAnimation { to: 1; duration: 600; easing.type: Easing.InOutSine }
+                                }
+                            }
+                            Text {
+                                id: serviceStatusText
+                                text: indexServiceRow.statusLabel
+                                textFormat: Text.PlainText
+                                color: indexServiceRow.statusTextColor
+                                font.pixelSize: Theme.fontCaption
+                            }
+                        }
                     }
 
                     body: [
+                        Flow {
+                            visible: indexServiceRow.hasActionButton
+                            width: parent.width
+                            spacing: 8
+
+                            FlatButton {
+                                dpr: window.dpr
+                                objectName: "indexServicePrimaryButton"
+                                visible: indexServiceRow.showPrimaryAction
+                                text: indexServiceRow.primaryActionText
+                                enabled: !window.editor.indexServiceBusy
+                                onClicked: window.editor.installIndexService()
+                            }
+                            FlatButton {
+                                dpr: window.dpr
+                                objectName: "indexServiceUninstallButton"
+                                visible: indexServiceRow.showUninstallAction
+                                text: qsTr("卸载索引服务")
+                                enabled: !window.editor.indexServiceBusy
+                                onClicked: window.editor.uninstallIndexService()
+                            }
+                        },
                         Text {
+                            visible: window.editor.indexServiceMessage.length > 0
                             width: parent.width
                             text: window.editor.indexServiceMessage
                             textFormat: Text.PlainText
@@ -5187,7 +5336,7 @@ Window {
                     title: qsTr("建立内容索引")
                     keywords: qsTr("索引;加速;暂停;继续;发热;index;pause").split(";")
                     unlocks: [idleIndexRow]
-                    description: qsTr("在后台记下文件里的文字，搜索快得多。只用于 NTFS 磁盘，约占一两百 MB。关掉会清空索引；建立时可以暂停，之后接着读")
+                    description: qsTr("在后台记下文件里的文字，搜索快得多，约占一两百 MB。关掉会清空索引；建立时可以暂停，之后接着读")
                     bodyShown: window.editor.contentIndex && window.editor.contentIndexStatus.length > 0
 
                     ToggleSwitch {
@@ -6409,7 +6558,7 @@ Window {
 
                 SettingRow {
                     id: taskbarButtonRow
-                    unlocks: [taskbarStyleRow]
+                    unlocks: window.editor.searchBoxCanChooseSide ? [taskbarStyleRow, taskbarSideRow] : [taskbarStyleRow]
 
                     property bool missing: false // no WinShunSearch.exe next to Win顺
                     // The tab last clicked here, while Windows does not show it
@@ -6417,10 +6566,10 @@ Window {
                     // button still pinned (2). Win顺 can ask Windows to pin its
                     // button; unpinning is left to the user.
                     property int chosen: -1
-                    readonly property bool boxes: window.editor.searchBoxSupported // Windows 11; else the button alone
+                    readonly property bool boxes: window.editor.searchBoxSupported // Windows 10 (1809+) and 11; else the button alone
                     readonly property bool boxOn: window.editor.taskbarSearchBox
                     readonly property bool pinned: window.editor.taskbarButtonPinned
-                    // Windows 11: 0 the box, 1 the pinned button, 2 neither.
+                    // 0 the box, 1 the pinned button, 2 neither.
                     readonly property int way: boxOn ? 0 : chosen === 2 ? 2 : pinned || chosen === 1 ? 1 : 2
                     // The box can't be put on this taskbar: the pinned button instead.
                     readonly property bool unreadable: boxes && boxOn && window.editor.searchBoxHidden === "unreadable"
@@ -6447,10 +6596,10 @@ Window {
                         switch (window.editor.searchBoxHidden) {
                         case "":
                             if (window.editor.searchBoxForm === "box")
-                                return window.editor.taskbarSearchBoxSide === "tray"
+                                return taskbarSideRow.shown && window.editor.taskbarSearchBoxSide === "tray"
                                     ? qsTr("已放到托盘图标左边，点它直接打字")
                                     : qsTr("已放到任务栏上，点它直接打字")
-                            return window.editor.taskbarSearchBoxSide === "tray"
+                            return taskbarSideRow.shown && window.editor.taskbarSearchBoxSide === "tray"
                                 ? qsTr("已放到托盘图标左边，点它打开搜索")
                                 : qsTr("已放到任务栏上，点它打开搜索")
                         case "noroom":
@@ -6510,7 +6659,7 @@ Window {
                     description: {
                         if (narrowed) {
                             const shownName = window.editor.searchBoxForm === "icon" ? qsTr("仅图标") : qsTr("图标和标签")
-                            return window.editor.taskbarSearchBoxSide === "tray"
+                            return taskbarSideRow.shown && window.editor.taskbarSearchBoxSide === "tray"
                                 ? qsTr("当前托盘旁空隙不够，已自动收窄为“%1”；可改选“自动”位置或减少任务栏图标").arg(shownName)
                                 : qsTr("当前任务栏空隙不够，已自动收窄为“%1”；减少几个任务栏图标后会自动展开").arg(shownName)
                         }
@@ -6535,8 +6684,9 @@ Window {
                     // Which end of the taskbar (GitHub #271): Windows lays
                     // its icons out centred or at the left, and 自动 keeps
                     // out of their way; 托盘旁 for a pointer that lives at
-                    // that end, with centred icons too.
-                    shown: taskbarStyleRow.shown
+                    // that end, with centred icons too. Hidden on native
+                    // Windows 10 where icons are always at the left.
+                    shown: taskbarStyleRow.shown && window.editor.searchBoxCanChooseSide
                     title: qsTr("搜索框位置")
                     keywords: qsTr("位置;停靠;左侧;最左;托盘;右侧;居中;任务栏对齐;position;tray").split(";")
                     description: window.editor.taskbarSearchBoxSide === "tray"
@@ -6555,12 +6705,17 @@ Window {
                 SettingRow {
                     title: qsTr("隐藏任务栏上的 Windows 搜索")
                     keywords: qsTr("隐藏;任务栏;搜索框;taskbar").split(";")
-                    description: window.editor.windowsSearchShown
-                                 ? qsTr("可在任务栏设置里把“搜索”选成“隐藏”")
-                                 : qsTr("已隐藏；可在任务栏设置中恢复")
+                    description: window.editor.windowsTaskbarSearchInSettings
+                                 ? (window.editor.windowsSearchShown
+                                    ? qsTr("可在任务栏设置里把“搜索”选成“隐藏”")
+                                    : qsTr("已隐藏；可在任务栏设置中恢复"))
+                                 : (window.editor.windowsSearchShown
+                                    ? qsTr("右键任务栏空白处，在“搜索”里选“隐藏”")
+                                    : qsTr("已隐藏；右键任务栏空白处，在“搜索”里可恢复"))
 
                     FlatButton {
                         dpr: window.dpr
+                        visible: window.editor.windowsTaskbarSearchInSettings
                         text: qsTr("打开任务栏设置")
                         onClicked: window.editor.openUrl("ms-settings:taskbar")
                     }
@@ -7653,13 +7808,16 @@ Window {
                         clipboardHoldRow: clipboardHoldRow,
                         clipboardNumberKeysRow: clipboardNumberKeysRow,
                         clipboardDuplicatesRow: clipboardDuplicatesRow,
+                        clipboardKeysSection: clipboardKeysSection,
                         clipEntryHotkeysSection: clipEntryHotkeysSection
                     })
                     recordingHotkey: clipHotkeyRecorder.recording || pastePlainHotkeyRecorder.recording
+                                     || clipboardKeysSection.recording
                                      || clipEntryHotkeysSection.recordingId !== 0
                     onResetForReopen: {
                         clipHotkeyRecorder.stop()
                         pastePlainHotkeyRecorder.stop()
+                        clipboardKeysSection.stopRecording()
                         clipEntryHotkeysSection.stopRecording()
                         appInput.clear()
                         captureKeywordBox.text = Qt.binding(() => window.editor.captureKeyword)
@@ -8340,6 +8498,154 @@ Window {
                     destination: qsTr("结果列表 › 操作习惯")
                     targetPage: "results"
                     targetPart: "letterJumpRow"
+                }
+            }
+
+            SettingsSection {
+                id: clipboardKeysSection
+                objectName: "clipboardKeysSection"
+                page: window.clipboardPage
+                tab: 1
+                width: parent.width
+                title: qsTr("面板内快捷键")
+                glyph: "\uE765" // Keyboard
+                note: qsTr("打开剪贴板面板后使用。支持带 Ctrl 或 Alt 的组合键，或 F1–F24 功能键；清除后仍可从窗口按钮或右键菜单操作。")
+
+                property Item recordingRow: null
+                readonly property bool recording: recordingRow !== null
+                readonly property list<string> words: qsTr("快捷键;按键;自定义;贴图;贴到屏幕;F3;钉住;Ctrl+T;预览;Alt+P;分组;Ctrl+G;固定;Ctrl+P;编辑;Ctrl+E;保存;Ctrl+S;备注;遮住;clipboard;shortcut;hotkey").split(";")
+
+                function stopRecording() {
+                    if (recordingRow)
+                        recordingRow.stop()
+                    recordingRow = null
+                    for (let i = 0; i < clipActionKeyRows.count; ++i) {
+                        const r = clipActionKeyRows.itemAt(i)
+                        if (r)
+                            r.error = ""
+                    }
+                }
+
+                Repeater {
+                    id: clipActionKeyRows
+                    model: [
+                        { id: "ToggleWindowPin", title: qsTranslate("ws::ClipboardKeys", "钉住窗口"),
+                          desc: qsTr("一直显示在最上面，粘贴后也不收起") },
+                        { id: "TogglePreview", title: qsTranslate("ws::ClipboardKeys", "打开 / 关闭预览"),
+                          desc: qsTr("光标在搜索框末尾时，按 → 也能打开预览") },
+                        { id: "FindGroup", title: qsTranslate("ws::ClipboardKeys", "查找分组"),
+                          desc: qsTr("输入分组名称，回车进入") },
+                        { id: "PinImage", title: qsTranslate("ws::ClipboardKeys", "贴到屏幕"),
+                          desc: qsTr("把选中的图片或文字贴到屏幕（需安装截图插件）") },
+                        { id: "Pin", title: qsTranslate("ws::ClipboardKeys", "固定 / 取消固定"),
+                          desc: qsTr("固定后的条目不会过期") },
+                        { id: "Edit", title: qsTranslate("ws::ClipboardKeys", "编辑图片 / 修改文字"),
+                          desc: qsTr("图片打开编辑器，文字在预览区直接修改") },
+                        { id: "SaveFiles", title: qsTranslate("ws::ClipboardKeys", "保存为文件"),
+                          desc: qsTr("把选中的条目导出为文件") },
+                        { id: "EditNote", title: qsTranslate("ws::ClipboardKeys", "加备注 / 改备注"),
+                          desc: qsTr("给当前条目添加或修改备注，搜索备注也能找到") },
+                        { id: "Mask", title: qsTranslate("ws::ClipboardKeys", "遮住 / 显示内容"),
+                          desc: qsTr("在列表和预览里用圆点隐藏敏感内容") }
+                    ]
+
+                    delegate: SettingRow {
+                        id: clipKeyRow
+
+                        required property var modelData
+                        readonly property var info: window.editor.clipboardKeys[modelData.id]
+                                                    ?? ({ text: "", changed: false, defaultText: "", conflict: "" })
+                        property string error
+
+                        function stop() { clipKeyRecorder.stop() }
+
+                        title: modelData.title
+                        description: modelData.desc
+                        keywords: clipboardKeysSection.words
+                        values: [info.text]
+
+                        FlatButton {
+                            dpr: window.dpr
+                            visible: clipKeyRow.info.text.length > 0 && (clipKeyRow.hovered || clipKeyRecorder.recording || activeFocus)
+                            flat: true
+                            text: qsTr("清除")
+                            onClicked: {
+                                clipKeyRecorder.stop()
+                                clipKeyRow.error = ""
+                                window.editor.clearClipboardKey(clipKeyRow.modelData.id)
+                            }
+                        }
+                        FlatButton {
+                            dpr: window.dpr
+                            visible: clipKeyRow.info.changed
+                            flat: true
+                            text: qsTr("恢复默认")
+                            onClicked: {
+                                clipKeyRecorder.stop()
+                                clipKeyRow.error = ""
+                                window.editor.resetClipboardKey(clipKeyRow.modelData.id)
+                            }
+                        }
+                        HotkeyRecorder {
+                            id: clipKeyRecorder
+                            objectName: "clipboardKey" + clipKeyRow.modelData.id
+                            dpr: window.dpr
+                            keyMode: true
+                            keyMinimumWidth: 180
+                            hotkey: clipKeyRow.info.text
+                            prompt: qsTr("请按下按键…")
+                            placeholder: qsTr("未设置")
+                            onKeyPressed: (key, modifiers, scanCode) => {
+                                if (key === Qt.Key_Escape && modifiers === Qt.NoModifier) {
+                                    clipKeyRow.error = ""
+                                    stop()
+                                    return
+                                }
+                                clipKeyRow.error = window.editor.setClipboardKey(clipKeyRow.modelData.id, key, modifiers, scanCode)
+                                if (clipKeyRow.error.length === 0)
+                                    stop()
+                            }
+                            onRecordingChanged: {
+                                if (recording) {
+                                    clipKeyRow.error = ""
+                                    clipboardKeysSection.recordingRow = clipKeyRow
+                                } else if (clipboardKeysSection.recordingRow === clipKeyRow) {
+                                    clipboardKeysSection.recordingRow = null
+                                }
+                            }
+                        }
+
+                        bodyShown: clipKeyRow.error.length > 0 || clipKeyRow.info.conflict.length > 0
+                        body: Text {
+                            width: parent.width
+                            text: clipKeyRow.error.length > 0 ? clipKeyRow.error : clipKeyRow.info.conflict
+                            color: Theme.danger
+                            font.pixelSize: Theme.fontCaption
+                            wrapMode: Text.Wrap
+                        }
+
+                        Component.onDestruction: {
+                            if (clipboardKeysSection.recordingRow === clipKeyRow)
+                                clipboardKeysSection.recordingRow = null
+                        }
+                    }
+                }
+
+                SettingRow {
+                    shown: window.editor.clipboardKeysCustomized
+                    title: qsTr("恢复所有面板内快捷键")
+                    description: qsTr("将上方按键全部恢复为默认设置")
+                    keywords: clipboardKeysSection.words
+
+                    FlatButton {
+                        dpr: window.dpr
+                        flat: true
+                        text: qsTr("全部恢复默认")
+                        onClicked: {
+                            clipboardKeysSection.stopRecording()
+                            window.editor.resetAllClipboardKeys()
+                        }
+                    }
                 }
             }
 

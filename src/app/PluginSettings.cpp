@@ -126,6 +126,7 @@ QVariant PluginListModel::data(const QModelIndex& index, int role) const
     case StatusRole: return c.status;
     case ToneRole: return c.tone;
     case ErrorRole: return c.error;
+    case CrashedRole: return c.crashed;
     case ResidentRole: return c.resident;
     case KeywordsRole: return c.keywords;
     case PermissionsRole: return c.permissions;
@@ -153,7 +154,7 @@ QHash<int, QByteArray> PluginListModel::roleNames() const
 {
     return {{IdRole, "pluginId"}, {NameRole, "name"}, {VersionRole, "version"}, {AuthorRole, "author"}, {HomepageRole, "homepage"},
         {DescriptionRole, "description"}, {BundledRole, "bundled"}, {IconRole, "icon"}, {EnabledRole, "pluginEnabled"}, {UsableRole, "usable"},
-        {StatusRole, "status"}, {ToneRole, "tone"}, {ErrorRole, "error"}, {ResidentRole, "resident"}, {KeywordsRole, "keywords"},
+        {StatusRole, "status"}, {ToneRole, "tone"}, {ErrorRole, "error"}, {CrashedRole, "crashed"}, {ResidentRole, "resident"}, {KeywordsRole, "keywords"},
         {PermissionsRole, "permissions"}, {SettingsRole, "settings"}, {HasReadmeRole, "hasReadme"}, {SettingsWindowRole, "settingsWindow"}, {HasDataRole, "hasData"},
         {AiExposeRole, "aiExpose"}, {AiEnabledRole, "aiEnabled"}, {AiNoteRole, "aiNote"}, {WebSearchRole, "webSearch"},
         {ElevationRole, "elevation"}, {ElevationNoteRole, "elevationNote"}, {FeedbackRole, "feedback"}, {StagedRole, "staged"},
@@ -182,6 +183,7 @@ bool PluginListModel::setCards(std::vector<Card> cards)
         compared.status = old.status;
         compared.tone = old.tone;
         compared.error = old.error;
+        compared.crashed = old.crashed;
         compared.report = old.report;
         compared.reportTone = old.reportTone;
         compared.progress = old.progress;
@@ -190,7 +192,7 @@ bool PluginListModel::setCards(std::vector<Card> cards)
         old = std::move(fresh);
         const QModelIndex at = index(static_cast<int>(i));
         if (stateOnly)
-            emit dataChanged(at, at, {StatusRole, ToneRole, ErrorRole, ReportRole, ReportToneRole, ProgressRole, ReportActionsRole});
+            emit dataChanged(at, at, {StatusRole, ToneRole, ErrorRole, CrashedRole, ReportRole, ReportToneRole, ProgressRole, ReportActionsRole});
         else
             emit dataChanged(at, at);
     }
@@ -779,6 +781,7 @@ PluginListModel::Card PluginSettings::cardFor(const QString& id) const
         break;
     case Status::Crashed:
         c.error = state.error;
+        c.crashed = true;
         c.status = state.startFailed ? tr("启动不了，已停用：%1").arg(state.error) : tr("连续崩溃，已停用：%1").arg(state.error);
         c.tone = u"error"_s;
         break;
@@ -1500,6 +1503,7 @@ void PluginSettings::confirmUninstall(const QString& id, bool withData)
 
 void PluginSettings::reload(const QString& id)
 {
+    clearMessage();
     if (m_host)
         m_host->reload(id);
 }
@@ -1684,6 +1688,74 @@ std::vector<TemplateFile> templateFiles(const QString& kind, const QString& id, 
             "winshun.serve(on_query, name=\"%1\")\n"_s.arg(id)});
         files.push_back({u"README.md"_s,
             u"# %1\n\n用 Python 写的 Win顺 常驻插件：输入 `%1 文字` 看效果。需要 Python 3。\n\n- `plugin.json`：清单。\n- `main.py`：脚本。\n- `winshun.py`：SDK（随 Win顺 提供，新版本可以直接覆盖）。\n"_s.arg(name) + readmeTail});
+    } else if (kind == u"python-ui") {
+        files.push_back({u"plugin.json"_s,
+            u"{\n  \"manifest\": 1,\n  \"id\": \"%1\",\n  \"name\": {\"zh\": \"%2\", \"en\": \"%2\"},\n  \"version\": \"0.1.0\",\n"
+            "  \"description\": \"使用 Win顺 主程序界面的 Python 常驻插件（零 GUI SDK）\",\n"
+            "  \"runtime\": {\"mode\": \"resident\", \"program\": \"python\", \"script\": \"main.py\"},\n"
+            "  \"permissions\": [\"ui\"],\n"
+            "  \"settingsWindow\": true,\n"
+            "  \"commands\": [{\n    \"id\": \"main\",\n    \"keyword\": \"%2\",\n    \"title\": {\"zh\": \"%2\", \"en\": \"%2\"},\n"
+            "    \"hint\": {\"zh\": \"输入文字，Enter 打开主程序界面\", \"en\": \"Type text, Enter to open host UI\"}\n  }]\n}\n"_s.arg(id, name)});
+        files.push_back({u"main.py"_s,
+            u"# Win顺 界面插件（Python）：零 GUI 依赖，直接复用 Win顺 主程序控件与 4 套主题。\n"
+            "import winshun\n\n\n"
+            "def transform(text, mode, trim):\n"
+            "    s = text.strip() if trim else text\n"
+            "    if mode == \"upper\":\n"
+            "        return s.upper()\n"
+            "    if mode == \"lower\":\n"
+            "        return s.lower()\n"
+            "    return s[::-1]\n\n\n"
+            "def open_window(plugin, initial=\"\"):\n"
+            "    if not plugin.capabilities.get(\"hostUi\"):\n"
+            "        plugin.notify_user(\"当前 Win顺 版本不支持主程序插件界面\")\n"
+            "        return\n"
+            "    out = transform(initial, \"upper\", True)\n"
+            "    plugin.open_ui(\n"
+            "        \"%2\",\n"
+            "        [\n"
+            "            {\"type\": \"banner\", \"tone\": \"info\", \"title\": \"零依赖原生界面\",\n"
+            "             \"text\": \"此窗口由 Win顺 主程序直接渲染，自动跟随主题、深浅色与界面缩放。\"},\n"
+            "            {\"type\": \"section\", \"title\": \"转换选项\", \"children\": [\n"
+            "                {\"type\": \"input\", \"id\": \"source\", \"label\": \"输入文本\", \"value\": initial,\n"
+            "                 \"placeholder\": \"输入或粘贴任意内容…\", \"clearable\": True, \"live\": True},\n"
+            "                {\"type\": \"settingRow\", \"title\": \"转换方式\", \"control\": {\n"
+            "                    \"type\": \"choice\", \"id\": \"mode\", \"value\": \"upper\", \"options\": [\n"
+            "                        {\"value\": \"upper\", \"title\": \"转大写\"},\n"
+            "                        {\"value\": \"lower\", \"title\": \"转小写\"},\n"
+            "                        {\"value\": \"reverse\", \"title\": \"反转文字\"},\n"
+            "                    ]}},\n"
+            "                {\"type\": \"settingRow\", \"title\": \"去除首尾空白\", \"control\": {\n"
+            "                    \"type\": \"toggle\", \"id\": \"trim\", \"value\": True}},\n"
+            "            ]},\n"
+            "            {\"type\": \"code\", \"id\": \"result\", \"language\": \"结果\", \"text\": out},\n"
+            "        ],\n"
+            "        icon=\"ph:sparkle\",\n"
+            "        width=620,\n"
+            "        height=520,\n"
+            "        focus=\"source\",\n"
+            "        footer={\n"
+            "            \"text\": \"输入内容实时更新\",\n"
+            "            \"actions\": [\n"
+            "                {\"type\": \"button\", \"text\": \"复制结果\", \"icon\": \"ph:copy\", \"copyFrom\": \"result\", \"variant\": \"primary\"},\n"
+            "                {\"type\": \"button\", \"text\": \"关闭\", \"close\": True},\n"
+            "            ],\n"
+            "        },\n"
+            "    )\n\n\n"
+            "def on_query(q, plugin):\n"
+            "    return [winshun.item(\"open\", f\"打开 %2 窗口\", q.text or \"按 Enter 使用主程序界面\", icon=\"ph:app-window\", data=q.text)]\n\n\n"
+            "def on_action(a, plugin):\n"
+            "    open_window(plugin, a.text or (a.item.get(\"data\") or \"\"))\n"
+            "    return [winshun.hide()]\n\n\n"
+            "def on_ui_event(event, plugin):\n"
+            "    if event.get(\"type\") in (\"change\", \"submit\"):\n"
+            "        v = event.get(\"values\") or {}\n"
+            "        out = transform(str(v.get(\"source\", \"\")), str(v.get(\"mode\", \"upper\")), bool(v.get(\"trim\", True)))\n"
+            "        plugin.ui_patch({\"result\": {\"text\": out}})\n\n\n"
+            "winshun.serve(on_query, on_action=on_action, on_show_settings=lambda p: open_window(p), on_ui_event=on_ui_event, name=\"%1\")\n"_s.arg(id, name)});
+        files.push_back({u"README.md"_s,
+            u"# %1\n\n使用 Win顺 主程序原生界面的 Python 常驻插件：零 GUI SDK 依赖，自动适配 4 套主题与浅深色。输入 `%1 文字` 按 Enter 或点插件卡片的「设置」即可打开窗口。\n\n- `plugin.json`：清单（声明 `ui` 权限与 `settingsWindow`）。\n- `main.py`：脚本（调用 `plugin.open_ui` / `plugin.ui_patch` 并处理 `on_ui_event`）。\n- `winshun.py`：SDK（随 Win顺 提供，新版本可以直接覆盖）。\n"_s.arg(name) + readmeTail});
     } else if (kind == u"cpp") {
         files.push_back({u"plugin.json"_s, manifestText(id, name, u"用 C++ 写的常驻插件（winshun.h 单头文件 SDK）"_s, u"{\"mode\": \"resident\", \"program\": \"%1.exe\", \"sandbox\": \"strict\"}"_s.arg(name))});
         files.push_back({u"main.cpp"_s,
@@ -1746,7 +1818,7 @@ QString sdkFileFor(const QString& kind)
 {
     if (kind == u"powershell")
         return u"WinShun.psm1"_s;
-    if (kind == u"python" || kind == u"python-resident")
+    if (kind == u"python" || kind == u"python-resident" || kind == u"python-ui")
         return u"winshun.py"_s;
     if (kind == u"cpp")
         return u"winshun.h"_s;
@@ -1940,6 +2012,7 @@ void PluginSettings::loadPreview(bool elevated, int logPlugins, bool hostNormal)
         c.icon = glyph(u"U+E8EF"_s);
         c.enabled = true;
         c.resident = true;
+        c.crashed = true;
         c.error = tr("崩溃（退出码 %1）").arg(3);
         c.status = tr("连续崩溃，已停用：%1").arg(c.error);
         c.tone = u"error"_s;

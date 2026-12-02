@@ -57,7 +57,121 @@ bool listedIn(const wchar_t* variable, wchar_t letter)
     return false;
 }
 
+// Same physical disk as Windows' system volume (or that volume itself).
+// Returns std::nullopt when volume/disk extents cannot be queried yet (e.g. a
+// partition still mounting or empty media), false only when definitely another disk.
+// `volume` may be null: opened only when the drive letter differs from Windows'.
+std::optional<bool> sameDiskAsSystem(wchar_t letter, HANDLE volume)
+{
+    wchar_t windows[MAX_PATH] {};
+    if (::GetSystemWindowsDirectoryW(windows, MAX_PATH) < 2 || windows[1] != L':')
+        return std::nullopt;
+    const auto system = static_cast<wchar_t>(std::towupper(windows[0]));
+    if (system == letter)
+        return true;
+    win32::UniqueHandle owned;
+    if (!volume || volume == INVALID_HANDLE_VALUE) {
+        owned = openVolume(letter);
+        if (!owned.valid())
+            return std::nullopt;
+        volume = owned.get();
+    }
+    const std::optional<DWORD> disk = diskOf(volume);
+    if (!disk)
+        return std::nullopt;
+    const win32::UniqueHandle systemVolume = openVolume(system);
+    if (!systemVolume.valid())
+        return std::nullopt;
+    const std::optional<DWORD> sysDisk = diskOf(systemVolume.get());
+    if (!sysDisk)
+        return std::nullopt;
+    return *disk == *sysDisk;
+}
+
+VolumeLocality probeVolumeLocality(wchar_t letter, UINT type, bool portableOs)
+{
+    if (listedIn(L"WINSHUN_EXTERNAL", letter))
+        return VolumeLocality::External;
+    if (type != DRIVE_FIXED && type != DRIVE_REMOVABLE)
+        return VolumeLocality::Local;
+    wchar_t windows[MAX_PATH] {};
+    const bool sameLetter
+        = ::GetSystemWindowsDirectoryW(windows, MAX_PATH) >= 2 && windows[1] == L':' && std::towupper(windows[0]) == letter;
+    if (sameLetter)
+        return VolumeLocality::Local;
+    if (type == DRIVE_REMOVABLE)
+        return classifyVolumeLocality({type, false, sameDiskAsSystem(letter, nullptr), true, portableOs});
+    const win32::UniqueHandle volume = openVolume(letter);
+    if (!volume.valid())
+        return VolumeLocality::Local;
+    alignas(STORAGE_DEVICE_DESCRIPTOR) std::byte buffer[1024] {};
+    STORAGE_PROPERTY_QUERY query {StorageDeviceProperty, PropertyStandardQuery, {}};
+    DWORD bytes = 0;
+    if (!::DeviceIoControl(volume.get(), IOCTL_STORAGE_QUERY_PROPERTY, &query, sizeof query, buffer, sizeof buffer,
+            &bytes, nullptr)
+        || bytes < offsetof(STORAGE_DEVICE_DESCRIPTOR, RawPropertiesLength))
+        return VolumeLocality::Local;
+    const auto* device = reinterpret_cast<const STORAGE_DEVICE_DESCRIPTOR*>(buffer);
+    // UASP enclosures (USB to SATA or NVMe) too: Windows' uaspstor.inf sets
+    // BusType 7, BusTypeUsb (stornvme.inf 17, storahci.inf 11).
+    // Not SD or MMC: a tablet's own storage is eMMC, and cards say removable.
+    // Nor NVMe in a Thunderbolt enclosure: it says nothing of where it is, and
+    // the controllers above some laptops' own disks say they can be unplugged.
+    const bool removableBusOrMedia
+        = device->BusType == BusTypeUsb || device->BusType == BusType1394 || device->RemovableMedia != FALSE;
+    if (!removableBusOrMedia)
+        return VolumeLocality::Local;
+    return classifyVolumeLocality({type, false, sameDiskAsSystem(letter, volume.get()), true, portableOs});
+}
+
 } // namespace
+
+bool classifyExternalVolume(const VolumeExternalFacts& facts) noexcept
+{
+    if (facts.driveType != DRIVE_FIXED && facts.driveType != DRIVE_REMOVABLE)
+        return false;
+    if (facts.onSystemDisk)
+        return false;
+    if (facts.driveType == DRIVE_REMOVABLE)
+        return true;
+    return facts.removableBusOrMedia;
+}
+
+VolumeLocality classifyVolumeLocality(const VolumeLocalityFacts& facts) noexcept
+{
+    if (facts.driveType != DRIVE_FIXED && facts.driveType != DRIVE_REMOVABLE)
+        return VolumeLocality::Local;
+    if (facts.sameLetterAsSystem || facts.samePhysicalDiskAsSystem == true)
+        return VolumeLocality::Local;
+    if (facts.driveType == DRIVE_REMOVABLE) {
+        if (!facts.samePhysicalDiskAsSystem.has_value() && facts.portableOs)
+            return VolumeLocality::Unknown;
+        return VolumeLocality::External;
+    }
+    if (!facts.removableBusOrMedia)
+        return VolumeLocality::Local;
+    if (!facts.samePhysicalDiskAsSystem.has_value())
+        return VolumeLocality::Unknown;
+    return VolumeLocality::External;
+}
+
+bool isSystemDiskVolume(std::wstring_view root)
+{
+    if (root.size() < 2 || root[1] != L':')
+        return false;
+    const auto letter = static_cast<wchar_t>(std::towupper(root[0]));
+    return sameDiskAsSystem(letter, nullptr) == true;
+}
+
+bool isPortableOperatingSystem()
+{
+    DWORD value = 0;
+    DWORD size = sizeof value;
+    return ::RegGetValueW(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Control", L"PortableOperatingSystem",
+               RRF_RT_REG_DWORD, nullptr, &value, &size)
+        == ERROR_SUCCESS
+        && value != 0;
+}
 
 bool isExternalVolume(std::wstring_view root)
 {
@@ -68,39 +182,9 @@ bool isExternalVolume(std::wstring_view root)
         return true;
     const wchar_t dir[] = {letter, L':', L'\\', 0};
     const UINT type = ::GetDriveTypeW(dir);
-    if (type == DRIVE_REMOVABLE)
-        return true;
-    if (type != DRIVE_FIXED)
+    if (type != DRIVE_FIXED && type != DRIVE_REMOVABLE)
         return false;
-    const win32::UniqueHandle volume = openVolume(letter);
-    if (!volume.valid())
-        return false;
-    alignas(STORAGE_DEVICE_DESCRIPTOR) std::byte buffer[1024] {};
-    STORAGE_PROPERTY_QUERY query {StorageDeviceProperty, PropertyStandardQuery, {}};
-    DWORD bytes = 0;
-    if (!::DeviceIoControl(volume.get(), IOCTL_STORAGE_QUERY_PROPERTY, &query, sizeof query, buffer, sizeof buffer,
-            &bytes, nullptr)
-        || bytes < offsetof(STORAGE_DEVICE_DESCRIPTOR, RawPropertiesLength))
-        return false;
-    const auto* device = reinterpret_cast<const STORAGE_DEVICE_DESCRIPTOR*>(buffer);
-    // UASP enclosures (USB to SATA or NVMe) too: Windows' uaspstor.inf sets
-    // BusType 7, BusTypeUsb (stornvme.inf 17, storahci.inf 11).
-    // Not SD or MMC: a tablet's own storage is eMMC, and cards say removable.
-    // Nor NVMe in a Thunderbolt enclosure: it says nothing of where it is, and
-    // the controllers above some laptops' own disks say they can be unplugged.
-    if (device->BusType != BusTypeUsb && device->BusType != BusType1394 && !device->RemovableMedia)
-        return false;
-    wchar_t windows[MAX_PATH] {};
-    if (::GetSystemWindowsDirectoryW(windows, MAX_PATH) >= 2 && windows[1] == L':') {
-        const auto system = static_cast<wchar_t>(std::towupper(windows[0]));
-        if (system == letter)
-            return false;
-        const std::optional<DWORD> disk = diskOf(volume.get());
-        const win32::UniqueHandle systemVolume = openVolume(system);
-        if (disk && systemVolume.valid() && diskOf(systemVolume.get()) == disk)
-            return false;
-    }
-    return true;
+    return probeVolumeLocality(letter, type, false) != VolumeLocality::Local;
 }
 
 bool volumeSelected(std::wstring_view root, const std::optional<std::vector<std::wstring>>& selected)
@@ -110,14 +194,18 @@ bool volumeSelected(std::wstring_view root, const std::optional<std::vector<std:
 }
 
 std::vector<VolumeInfo> listLocalVolumes(bool includeRemovable, const std::vector<std::wstring>& untouched,
-    const std::optional<std::vector<std::wstring>>& selected)
+    const std::optional<std::vector<std::wstring>>& selected, std::vector<UnreadyVolume>* unready)
 {
     std::vector<VolumeInfo> volumes;
+    if (unready)
+        unready->clear();
+    const bool portableOs = isPortableOperatingSystem();
     const DWORD mask = ::GetLogicalDrives();
     for (int i = 0; i < 26; ++i) {
         if (!(mask & (1u << i)))
             continue;
-        const wchar_t root[] = {static_cast<wchar_t>(L'A' + i), L':', L'\\', 0};
+        const auto letter = static_cast<wchar_t>(L'A' + i);
+        const wchar_t root[] = {letter, L':', L'\\', 0};
         if (!volumeSelected(std::wstring_view(root, 2), selected))
             continue; // do not open or wake a disk the user left out
         if (std::any_of(untouched.begin(), untouched.end(),
@@ -126,15 +214,44 @@ std::vector<VolumeInfo> listLocalVolumes(bool includeRemovable, const std::vecto
         const UINT type = ::GetDriveTypeW(root);
         if (type != DRIVE_FIXED && type != DRIVE_REMOVABLE)
             continue;
-        if (!includeRemovable && isExternalVolume(std::wstring_view(root, 2)))
+        const VolumeLocality locality
+            = includeRemovable ? VolumeLocality::Local : probeVolumeLocality(letter, type, portableOs);
+        if (!includeRemovable && locality == VolumeLocality::External)
             continue; // nothing of ours holds it then: it ejects as it would without Win顺
+        if (listedIn(L"WINSHUN_UNREADY", letter)) {
+            if (unready)
+                unready->push_back({std::wstring(root, 2), ERROR_NOT_READY});
+            continue;
+        }
         DWORD serial = 0;
         wchar_t fileSystem[MAX_PATH + 1] = {};
-        if (!::GetVolumeInformationW(root, nullptr, 0, &serial, nullptr, nullptr, fileSystem, MAX_PATH + 1))
+        if (!::GetVolumeInformationW(root, nullptr, 0, &serial, nullptr, nullptr, fileSystem, MAX_PATH + 1)) {
+            if (unready)
+                unready->push_back({std::wstring(root, 2), ::GetLastError()});
             continue; // no media, or not ready
+        }
+        // Mounted & ready, yet extents still could not match the system disk:
+        // keep excluding unknown USB/removable bridges when external drives are off.
+        if (!includeRemovable && locality != VolumeLocality::Local)
+            continue;
         volumes.push_back({std::wstring(root, 2), serial, std::wstring_view(fileSystem) == L"NTFS"});
     }
     return volumes;
+}
+
+bool volumeReadyNow(std::wstring_view root)
+{
+    if (root.size() < 2 || root[1] != L':')
+        return false;
+    const auto letter = static_cast<wchar_t>(std::towupper(root[0]));
+    if (listedIn(L"WINSHUN_UNREADY", letter))
+        return false;
+    if (!driveLetterExists(root))
+        return false;
+    const wchar_t dir[] = {letter, L':', L'\\', 0};
+    DWORD serial = 0;
+    wchar_t fileSystem[MAX_PATH + 1] = {};
+    return ::GetVolumeInformationW(dir, nullptr, 0, &serial, nullptr, nullptr, fileSystem, MAX_PATH + 1) != FALSE;
 }
 
 bool driveLetterExists(std::wstring_view root)
@@ -659,7 +776,8 @@ void removeChildren(FileIndex& index, EntryId dir, const Remover& remove)
 
 // Applies one directory listing to the index. Caller holds the write lock.
 void reconcile(FileIndex& index, const Crawler::Root& dir, const DirListing& listing, ChildMap& existing,
-    std::vector<EntryId>& matched, std::vector<Crawler::Root>& subdirs, const Remover& remove)
+    std::vector<EntryId>& matched, std::vector<Crawler::Root>& subdirs, const Remover& remove,
+    std::vector<EntryId>* changedFiles = nullptr, std::vector<EntryId>* addedFiles = nullptr)
 {
     if (dir.id >= index.slotCount() || index.scan(dir.id).isDeleted())
         return;
@@ -690,13 +808,28 @@ void reconcile(FileIndex& index, const Crawler::Root& dir, const DirListing& lis
                     removeChildren(index, id, remove); // turned into a junction
             }
         }
-        if (id == kNoEntry)
+        const bool existed = id != kNoEntry;
+        bool fileChanged = false;
+        if (existed && !isDir && changedFiles) {
+            const FileTime oldModified = index.modified(id);
+            const FileSize oldSize = index.size(id);
+            fileChanged = (oldModified == 0 && item.modified != 0)
+                || (item.modified != 0 && oldModified != item.modified)
+                || (item.size != kUnknownSize && (oldSize == kUnknownSize || oldSize != item.size));
+        }
+        if (!existed)
             id = item.stored != DirListing::kNotStored ? index.addStored(dir.id, item.stored, item.flags)
                                                        : index.add(dir.id, name, item.flags);
         index.setModified(id, item.modified);
         index.setCreated(id, item.created);
         if (!isDir && item.size != kUnknownSize)
             index.setSize(id, item.size); // not known here (an old service): what the index has stays
+        if (!isDir) {
+            if (!existed && addedFiles)
+                addedFiles->push_back(id);
+            else if (fileChanged && changedFiles)
+                changedFiles->push_back(id);
+        }
         if (isDir && dir.volume != kNoEntry && item.record != 0)
             index.setFolderRecord(dir.volume, item.record, id);
         if (item.descend) {
@@ -728,6 +861,8 @@ bool Crawler::sync(FileIndex& index, std::vector<Root> roots, int threads, bool 
         int busy = 0;
         SyncStats stats;
     } shared;
+    const bool trackContent = stats && stats->trackContent;
+    shared.stats.trackContent = trackContent;
     const Remover remove {index, deferRemovals}; // used under the write lock only
     shared.stack = std::move(roots);
 
@@ -739,6 +874,8 @@ bool Crawler::sync(FileIndex& index, std::vector<Root> roots, int threads, bool 
         ChildMap existing;
         std::vector<EntryId> matched; // scratch of reconcile(), kept for its capacity
         std::vector<Root> subdirs;
+        std::vector<EntryId> changedFiles;
+        std::vector<EntryId> addedFiles;
         for (;;) {
             if (gate && !gate->enter(stop))
                 break;
@@ -763,7 +900,8 @@ bool Crawler::sync(FileIndex& index, std::vector<Root> roots, int threads, bool 
             const bool listed = list ? list(task, listing) : listDirectory(task, listing);
             if (listed) {
                 auto lock = index.writeLock();
-                reconcile(index, task, listing, existing, matched, subdirs, remove);
+                reconcile(index, task, listing, existing, matched, subdirs, remove,
+                    trackContent ? &changedFiles : nullptr, trackContent ? &addedFiles : nullptr);
             }
 
             {
@@ -776,9 +914,17 @@ bool Crawler::sync(FileIndex& index, std::vector<Root> roots, int threads, bool 
                 if (listed && stats) {
                     for (std::wstring& link : listing.links)
                         shared.stats.links.push_back(std::move(link));
+                    if (!changedFiles.empty())
+                        shared.stats.changedFiles.insert(
+                            shared.stats.changedFiles.end(), changedFiles.begin(), changedFiles.end());
+                    if (!addedFiles.empty())
+                        shared.stats.addedFiles.insert(
+                            shared.stats.addedFiles.end(), addedFiles.begin(), addedFiles.end());
                 }
             }
             subdirs.clear();
+            changedFiles.clear();
+            addedFiles.clear();
             shared.cv.notify_all();
             if (gate)
                 gate->leave(listed ? listing.items.size() : 0);
@@ -797,7 +943,7 @@ bool Crawler::sync(FileIndex& index, std::vector<Root> roots, int threads, bool 
             pool.emplace_back(worker);
     } // joins
     if (stats)
-        *stats = shared.stats;
+        *stats = std::move(shared.stats);
     return !stop.stop_requested();
 }
 
@@ -839,13 +985,13 @@ bool isUnder(std::wstring_view path, std::wstring_view dir)
 } // namespace
 
 void applyChanges(FileIndex& index, const std::vector<FsChange>& changes, const Crawler& crawler, std::stop_token stop,
-    const Crawler::Lister& list, std::vector<std::wstring>* links)
+    const Crawler::Lister& list, std::vector<std::wstring>* links, ChangeNotification* notify)
 {
     using Kind = FsChange::Kind;
-    // Written to (GitHub #114: a share's watcher tells of writes): a file's
-    // size and time once, as told last. Not a folder's own (each name change
-    // in it brings one), nor of what the index has not got (its Added does
-    // it): over the network each probe is a round trip.
+    // Written to (GitHub #114: a share's watcher tells of writes, and local
+    // non-USN volumes when content indexing is on): a file's size and time
+    // once, as told last. Not a folder's own (each name change in it brings
+    // one), nor of what the index has not got (its Added does it).
     std::vector<bool> lastWrite(changes.size(), false); // the last Modified of its path
     if (std::ranges::any_of(changes, [](const FsChange& c) { return c.kind == Kind::Modified; })) {
         std::unordered_set<std::wstring_view> later;
@@ -869,7 +1015,14 @@ void applyChanges(FileIndex& index, const std::vector<FsChange>& changes, const 
                 if (!lastWrite[k])
                     continue;
                 const EntryId id = index.findPath(changes[k].path);
-                written[k - i] = id != kNoEntry && !(index.scan(id).flags & (EntryFlag::Directory | EntryFlag::Root));
+                if (id == kNoEntry)
+                    continue;
+                const EntryScan& e = index.scan(id);
+                if (e.flags & (EntryFlag::Directory | EntryFlag::Root))
+                    continue;
+                if (notify && notify->watchWrites && !notify->watchWrites(index, e))
+                    continue;
+                written[k - i] = true;
             }
         }
 
@@ -919,6 +1072,8 @@ void applyChanges(FileIndex& index, const std::vector<FsChange>& changes, const 
                     newDirs.push_back({id, path, static_cast<std::uint8_t>(flags & EntryFlag::Inherited)});
                 else if (links && Crawler::isDirectoryLink(p.attributes, p.reparseTag))
                     links->push_back(path);
+                else if (notify && !(flags & EntryFlag::Directory))
+                    notify->closed.push_back(id);
             };
 
             const auto movePath = [&](const std::wstring& from, const std::wstring& to) {
@@ -936,14 +1091,20 @@ void applyChanges(FileIndex& index, const std::vector<FsChange>& changes, const 
                 return index.move(id, parent, utf8);
             };
 
-            const auto writtenTo = [&](const std::wstring& path, const PathProbe& p) {
+            const auto writtenTo = [&](const std::wstring& path, const PathProbe& p, bool fromRename) {
                 if (p.attributes == INVALID_FILE_ATTRIBUTES || (p.attributes & FILE_ATTRIBUTE_DIRECTORY))
                     return; // gone again (its Removed comes), or a folder after all
                 const EntryId id = index.pathForUpdate(path);
                 if (id == kNoEntry || (index.scan(id).flags & (EntryFlag::Directory | EntryFlag::Root)))
                     return;
+                const bool changed = !fromRename || index.modified(id) != p.modified || index.size(id) != p.size;
                 index.setModified(id, p.modified);
                 index.setSize(id, p.size);
+                if (notify) {
+                    if (changed)
+                        notify->written.push_back(id);
+                    notify->closed.push_back(id);
+                }
             };
 
             for (std::size_t k = i; k < end; ++k) {
@@ -958,7 +1119,7 @@ void applyChanges(FileIndex& index, const std::vector<FsChange>& changes, const 
                         ++k;
                         // A file saved by a rename (a temporary file, a
                         // download's .part): its size and time as it is now.
-                        writtenTo(changes[k].path, probes[k - i]);
+                        writtenTo(changes[k].path, probes[k - i], true);
                         break;
                     }
                     removePath(c.path);
@@ -970,7 +1131,7 @@ void applyChanges(FileIndex& index, const std::vector<FsChange>& changes, const 
                     break;
                 case Kind::Modified:
                     if (written[k - i])
-                        writtenTo(c.path, probes[k - i]);
+                        writtenTo(c.path, probes[k - i], false);
                     break;
                 case Kind::Overflow:
                     break;
@@ -986,9 +1147,15 @@ void applyChanges(FileIndex& index, const std::vector<FsChange>& changes, const 
             }
             // A folder moved in or copied may hold links too.
             Crawler::SyncStats stats;
-            crawler.sync(index, std::move(newDirs), 1, !list, stop, list, nullptr, links ? &stats : nullptr);
+            stats.trackContent = notify != nullptr;
+            crawler.sync(index, std::move(newDirs), 1, !list, stop, list, nullptr, (links || notify) ? &stats : nullptr);
             if (links)
                 links->insert(links->end(), std::make_move_iterator(stats.links.begin()), std::make_move_iterator(stats.links.end()));
+            if (notify) {
+                notify->written.insert(notify->written.end(), stats.changedFiles.begin(), stats.changedFiles.end());
+                notify->closed.insert(notify->closed.end(), stats.changedFiles.begin(), stats.changedFiles.end());
+                notify->closed.insert(notify->closed.end(), stats.addedFiles.begin(), stats.addedFiles.end());
+            }
             // A junction is a folder first and a link a moment later (mklink
             // /j): seen in between, it was gone into. What came through it
             // goes, and it is a link (GitHub #364).

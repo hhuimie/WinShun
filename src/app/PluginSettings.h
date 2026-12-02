@@ -60,6 +60,7 @@ public:
         QString status; // where it stands, said for the user
         QString tone; // ok | busy | idle | warn | error (ShareCard's)
         QString error;
+        bool crashed = false; // stopped after repeated crashes or start refusals: card offers 重试启动
         // What its running process says of its own work (winshun/status,
         // GitHub #458): a line under the description, a bar when it says
         // how far along, and its buttons [{id, title}]. Empty: nothing.
@@ -104,6 +105,7 @@ public:
         StatusRole,
         ToneRole,
         ErrorRole,
+        CrashedRole,
         ResidentRole,
         KeywordsRole,
         PermissionsRole,
@@ -330,7 +332,8 @@ public:
     Q_INVOKABLE void copyDevelopmentPrompt();
     static QStringList templateKinds()
     {
-        return {QStringLiteral("powershell"), QStringLiteral("python"), QStringLiteral("python-resident"), QStringLiteral("cpp"), QStringLiteral("zero")};
+        return {QStringLiteral("powershell"), QStringLiteral("python"), QStringLiteral("python-resident"),
+            QStringLiteral("python-ui"), QStringLiteral("cpp"), QStringLiteral("zero")};
     }
     // The wording of the permission dialog (the plugin design, §3.3).
     Q_INVOKABLE QString permissionsNote() const;
