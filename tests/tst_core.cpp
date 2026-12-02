@@ -11878,7 +11878,7 @@ private slots:
         QVERIFY(disk.isValid());
         const QDir root(disk.path());
         const QStringList folders {u"Program Files/RevokeMsgPatcher.v2.2"_s, u"Program Files/Telegram"_s,
-            u"Program Files/nested/Deep2.2"_s, u"elsewhere/tools"_s, u"fav/收藏2.2"_s};
+            u"Program Files/nested/RecursiveFolder"_s, u"elsewhere/tools"_s, u"fav/收藏2.2"_s};
         for (const QString& folder : folders)
             QVERIFY(root.mkpath(folder));
         const QStringList files {u"Program Files/RevokeMsgPatcher.v2.2/RevokeMsgPatcher.exe"_s,
@@ -11961,7 +11961,7 @@ private slots:
         // folder and its descendants still ranked ahead of the rest of the PC.
         const QStringList folderCategory = search(u":fd 2.2"_s, true);
         QVERIFY2(folderCategory.contains(u"RevokeMsgPatcher.v2.2"_s), qPrintable(folderCategory.join(u'|')));
-        QVERIFY2(folderCategory.contains(u"Deep2.2"_s), qPrintable(folderCategory.join(u'|'))); // recursively below the dialog folder
+        QCOMPARE(search(u":fd RecursiveFolder"_s, true), QStringList {u"RecursiveFolder"_s}); // recursively below the dialog folder
         QVERIFY(!folderCategory.contains(u"python-2.2.txt"_s));
         QVERIFY(!folderCategory.contains(u"RevokeMsgPatcher.exe"_s));
 

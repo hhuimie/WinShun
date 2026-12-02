@@ -139,5 +139,6 @@ jobs:
             build/ime-ci/evidence/
             build/ime-ci/Testing/Temporary/LastTest.log
             build/ime-ci/Testing/Temporary/LastTestsFailed.log
+            build/ime-ci/tests/dialogbar-folder-search.txt
             build/ime-ci/tests/letter-jump-open/letter-jump-open.json
             build/ime-ci/tests/letter-jump-open/preview.log

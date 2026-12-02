@@ -2024,7 +2024,8 @@ target_compile_definitions(tst_plugin PRIVATE
 add_dependencies(tst_plugin WinShunPluginHost plugin_fake)
 
 add_test(NAME tst_core COMMAND tst_core)
-add_test(NAME tst_dialogbar_folder_search COMMAND tst_core dialogBarSearchesTheDialogsFolderFirst -o -,txt)
+add_test(NAME tst_dialogbar_folder_search COMMAND tst_core dialogBarSearchesTheDialogsFolderFirst
+    -o "${CMAKE_CURRENT_BINARY_DIR}/dialogbar-folder-search.txt,txt")
 add_test(NAME tst_service COMMAND tst_service)
 add_test(NAME tst_keylistener COMMAND tst_keylistener)
 add_test(NAME tst_clipboard COMMAND tst_clipboard)
