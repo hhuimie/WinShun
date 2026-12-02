@@ -93,6 +93,8 @@ class DialogBar : public QObject {
     // everything is searched (the dialog nowhere on a disk, This PC, a
     // library: just everything).
     Q_PROPERTY(QString scopeName READ scopeName NOTIFY scopeChanged FINAL)
+    Q_PROPERTY(QString searchFolderName READ searchFolderName NOTIFY resultsReplaced FINAL)
+    Q_PROPERTY(int captionSpace READ captionSpace NOTIFY layoutChanged FINAL)
     // Not only that folder: what lies in it first, then everywhere else
     // (Settings::dialogBarFolderFirst); false: the whole PC as anywhere.
     // Where Ctrl+Shift+D goes back to from the folder alone.
@@ -198,6 +200,8 @@ public:
     // Settings::dialogBarFolderOnly, Settings::dialogBarFolderFirst.
     void setScope(bool folderOnly, bool folderFirst);
     QString scopeName() const;
+    QString searchFolderName() const;
+    int captionSpace() const { return m_captionSpace; }
     bool folderFirst() const { return m_folderFirst; }
     Q_INVOKABLE void toggleFolderOnly(); // and asks for it to be kept (folderOnlyRequested)
     // Settings::dialogBarSuggestions (GitHub #417). Off: with nothing typed,
@@ -446,6 +450,7 @@ private:
     bool m_suggestionsAsked = false; // ... and askSuggestions
     dialogbar::QuickView m_quickView = dialogbar::QuickView::All;
     int m_rows = 0;
+    int m_captionSpace = 0;
     bool m_listAbove = false;
     bool m_listHeld = false; // just made active: no list until a click is through
     bool m_clickSeen = false;

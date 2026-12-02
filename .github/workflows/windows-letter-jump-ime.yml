@@ -86,7 +86,7 @@ jobs:
         run: |
           $qmake = Get-Command qmake.exe -ErrorAction Stop
           $qtDir = Split-Path (Split-Path $qmake.Source -Parent) -Parent
-          & ./scripts/build.ps1 -QtDir $qtDir -BuildDir build/ime-ci -Tests '^tst_(keylistener|launcherinputtrace|numberhints|settings|querysyntax|dialogbarsuggestions|dialogbar_folder_search|letterjumpopen|letterjumpopen_settings|clipboarddisplay|dialogbarvisibility_gpu|dialogbarvisibility_software)$'
+          & ./scripts/build.ps1 -QtDir $qtDir -BuildDir build/ime-ci -Tests '^tst_(keylistener|launcherinputtrace|numberhints|settings|querysyntax|dialogbarsuggestions|dialogbar_folder_search|searchnavigation|letterjumpopen|letterjumpopen_settings|clipboarddisplay|dialogbarvisibility_gpu|dialogbarvisibility_software)$'
           if ($LASTEXITCODE) { throw 'WinShun build or targeted tests failed' }
           $report = Get-Content -Raw build/ime-ci/tests/letter-jump-open/letter-jump-open.json | ConvertFrom-Json
           if ($report.passed -ne $true) { throw 'The fixed production-window probe did not pass' }
@@ -139,6 +139,9 @@ jobs:
             build/ime-ci/evidence/
             build/ime-ci/Testing/Temporary/LastTest.log
             build/ime-ci/Testing/Temporary/LastTestsFailed.log
+            build/ime-ci/tests/search-navigation/dialog-navigation.json
+            build/ime-ci/tests/search-navigation/dialog-location-groups-*.png
+            build/ime-ci/tests/search-navigation/preview.log
             build/ime-ci/tests/dialogbar-folder-search.txt
             build/ime-ci/tests/letter-jump-open/letter-jump-open.json
             build/ime-ci/tests/letter-jump-open/preview.log

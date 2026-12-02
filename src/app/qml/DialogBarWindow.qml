@@ -19,7 +19,9 @@ Window {
 
     // The window's, read once here and passed down (GitHub #111).
     readonly property real dpr: Screen.devicePixelRatio
-    readonly property int listHeight: bar.rows > 0 ? bar.rows * bar.rowHeight + 9 : 0
+    readonly property int elsewhereRow: bar.results.elsewhereRow
+    readonly property int captionHeight: Theme.labelRowHeight
+    readonly property int listHeight: bar.rows > 0 ? bar.rows * bar.rowHeight + 9 + bar.captionSpace : 0
     readonly property bool asking: bar.asking && bar.rows === 0
     // What is above or below the box: the list, or the line that asks.
     readonly property int extraHeight: bar.rows > 0 ? listHeight : asking ? bar.askHeight : 0
@@ -151,14 +153,27 @@ Window {
     // Subtract list.originY so model resets after scrolling never drift the
     // shortcut numbers or visible range, and exclude the top/bottom margins so
     // firstShownRow and lastRowInView step symmetrically without flashing an extra row.
-    readonly property int firstShownRow: bar.rowHeight > 0
-        ? Math.max(0, Math.floor((list.contentY + list.topMargin - list.originY + bar.rowHeight / 2) / bar.rowHeight)) : 0
-    readonly property int lastRowInView: bar.rowHeight > 0
-        ? Math.floor((list.contentY + list.height - list.bottomMargin - list.originY - bar.rowHeight / 2) / bar.rowHeight) : -1
+    function rowAtY(y, after) {
+        const h = bar.rowHeight
+        if (h <= 0)
+            return 0
+        if (elsewhereRow < 0 || list.contentHeight <= 0)
+            return Math.floor((y - list.originY) / h)
+        const at = list.indexAt(list.contentX + 1, y)
+        if (at >= 0)
+            return at
+        const under = list.itemAtIndex(elsewhereRow)
+        const top = under ? under.y - captionHeight : list.originY + elsewhereRow * h
+        if (y >= top && y < top + captionHeight)
+            return after ? elsewhereRow : elsewhereRow - 1
+        return Math.floor(((y < top ? y : y - captionHeight) - list.originY) / h)
+    }
+    readonly property int firstShownRow: Math.max(0, rowAtY(list.contentY + list.topMargin + bar.rowHeight / 2, true))
+    readonly property int lastRowInView: rowAtY(list.contentY + list.height - list.bottomMargin - bar.rowHeight / 2, false)
     readonly property int lastShownRow: Math.min(list.count - 1, firstShownRow + 8, lastRowInView)
     readonly property int lastLetterRow: Math.min(list.count - 1, firstShownRow + numberHints.letters.length - 1, lastRowInView)
     readonly property real hintOffsetY: {
-        if (bar.rowHeight <= 0 || !wheelScroll.running)
+        if (elsewhereRow >= 0 || bar.rowHeight <= 0 || !wheelScroll.running)
             return 0
         const innerHeight = list.height - list.topMargin - list.bottomMargin
         if (innerHeight <= 0)
@@ -851,6 +866,23 @@ Window {
             view: list
             animate: SystemTheme.animations
             snapRows: true
+            headingRow: window.elsewhereRow
+            headingHeight: window.captionHeight
+        }
+        section.property: "elsewhere"
+        section.delegate: ElsewhereCaption {
+            id: caption
+            objectName: "dialogElsewhereCaption"
+            width: list.width
+            folder: window.bar.searchFolderName
+            alone: window.elsewhereRow === 0
+            dpr: window.dpr
+            transform: ScrollPixelAlignment {
+                view: list
+                viewY: list.y
+                itemY: caption.y
+            }
+            onOnlyRequested: window.bar.toggleFolderOnly()
         }
         onCurrentIndexChanged: {
             positionViewAtIndex(currentIndex, ListView.Contain)

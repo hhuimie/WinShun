@@ -196,6 +196,9 @@ inline void arrangeFound(SearchResults& rows, const std::function<bool(const Sea
     };
     const auto favoritesEnd = std::stable_partition(rows.begin(), rows.end(), [](const SearchResult& r) { return r.favorite; });
     const auto insideEnd = std::stable_partition(favoritesEnd, rows.end(), [](const SearchResult& r) { return !r.elsewhere; });
+    // Favorites form their own pinned group before the location sections.
+    for (auto it = rows.begin(); it != favoritesEnd; ++it)
+        it->elsewhere = false;
     arrangePart(rows.begin(), favoritesEnd);
     arrangePart(favoritesEnd, insideEnd);
     arrangePart(insideEnd, rows.end());

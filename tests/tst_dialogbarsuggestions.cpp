@@ -197,6 +197,12 @@ private slots:
         SearchResults open = found;
         arrangeFound(open, {}, false);
         QCOMPARE(names(open), (QStringList {u"fav.csv"_s, u"v2.2"_s, u"a.csv"_s, u"b.txt"_s, u"notes.txt"_s, u"old"_s}));
+        // Pinned favorites belong above the location groups, never under an earlier caption.
+        for (int i = 0; i < open.size(); ++i)
+            QCOMPARE(open[i].elsewhere, i >= 4);
+        SearchResults outsideOnly {found[0]};
+        arrangeFound(outsideOnly, {}, false);
+        QVERIFY(outsideOnly.first().elsewhere);
 
         SearchResults typed = found; // *.txt shown: within each part, folders and .txt before the .csv
         arrangeFound(typed, [](const SearchResult& r) { return r.name.endsWith(u".txt"_s); }, false);

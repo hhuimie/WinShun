@@ -866,6 +866,11 @@ QString DialogBar::scopeName() const
     return m_scopeFolder.isEmpty() ? QString() : nameOf(m_scopeFolder);
 }
 
+QString DialogBar::searchFolderName() const
+{
+    return m_dialogFolder.isEmpty() ? QString() : nameOf(m_dialogFolder);
+}
+
 // Where the dialog is now: it may have gone elsewhere since the last look.
 void DialogBar::refreshScope()
 {
@@ -977,7 +982,7 @@ void DialogBar::onResults(quint64 id, const SearchResults& results)
     QStringList tags;
     for (const SearchResult& r : std::as_const(rows))
         tags.append(r.favorite ? favoriteTag(r.favoriteKeyword) : QString());
-    const ParsedQuery parsed = parseQuery(m_query);
+    const ParsedQuery parsed = parseQuery(splitFileTypeQuery(m_query, m_fileTypes, m_folderKeyword).words);
     setRows(std::move(rows), std::move(tags), parsed.highlights, false, parsed.fuzzyHighlights);
 }
 
@@ -1547,6 +1552,8 @@ void DialogBar::place()
     }
 
     const int wanted = m_window->isActive() && !m_listHeld ? std::min(m_results.count(), kMaxRows) : 0;
+    const int elsewhere = m_results.elsewhereRow();
+    const int captionHeight = m_window->property("captionHeight").toInt();
     const auto fit = [](int room) { return std::max(0, (room - kListChrome) / s_metrics.barRow); };
     // Over the taskbar: topmost, and down to the screen's bottom edge.
     const bool overTaskbar = barTop + bar > work.bottom;
@@ -1560,11 +1567,17 @@ void DialogBar::place()
         above = true;
     }
     // The list, or the line that asks (asking): below, else above.
-    const int list = rows > 0 ? kListChrome + rows * s_metrics.barRow : m_asking ? s_metrics.askHeight : 0;
+    // Keep the rows when room is tight; the caption then scrolls with them, as in the launcher.
+    const int room = logical(above ? barTop - work.top : work.bottom - barTop - bar);
+    const int captionSpace = elsewhere >= 0 && elsewhere < rows
+            && kListChrome + rows * s_metrics.barRow + captionHeight <= room
+        ? captionHeight : 0;
+    const int list = rows > 0 ? kListChrome + rows * s_metrics.barRow + captionSpace : m_asking ? s_metrics.askHeight : 0;
     if (rows == 0 && m_asking)
         above = barTop + bar + physical(s_metrics.askHeight) > work.bottom;
     const int top = above ? barTop - physical(list) : barTop;
-    if (rows != m_rows || above != m_listAbove) {
+    if (rows != m_rows || above != m_listAbove || captionSpace != m_captionSpace) {
+        m_captionSpace = captionSpace;
         m_rows = rows;
         m_listAbove = above;
         emit layoutChanged();

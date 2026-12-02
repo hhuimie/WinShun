@@ -6839,6 +6839,93 @@ void checkDialogSearchKeys(IndexService& index, QQmlEngine* engine, const QDir& 
             }
         }
     }
+    // Exercise category parsing through the real DialogBar entry, including hot configuration changes.
+    {
+        int deliveries = 0;
+        const auto connection = QObject::connect(&bar, &DialogBar::resultsReplaced, &bar, [&] { ++deliveries; });
+        const auto type = [&](const QString& text) {
+            const int before = deliveries;
+            bar.setQuery(text);
+            timeout.restart();
+            while (deliveries == before && timeout.elapsed() < 2000) pump(10);
+            check(deliveries > before, u"dialog category query completes: %1"_s.arg(text));
+            QStringList paths;
+            for (int i = 0; i < bar.results()->count(); ++i)
+                paths.append(bar.results()->at(i)->path);
+            return paths;
+        };
+        bar.setFileTypes({}, u"fd"_s);
+        const QStringList folders = type(u":fd"_s);
+        check(!folders.isEmpty() && type(u"fd:"_s) == folders, u"dialog configured folder keyword accepts either colon direction"_s);
+        for (int i = 0; i < bar.results()->count(); ++i)
+            check(bar.results()->at(i)->isDir, u"dialog folder category contains no files"_s);
+        bar.setFileTypes({{u"All files"_s, {u"*"_s}, {}, u"photo"_s}}, u"fd"_s);
+        const QStringList photos = type(u"photo: "_s + query);
+        check(photos.size() == 18 && type(u":photo "_s + query) == photos,
+            u"dialog file category accepts both directions without searching the category word"_s);
+        bar.setFileTypes({}, u"fd"_s);
+        QObject::disconnect(connection);
+    }
+    if (list && field) {
+        // Use the production model/view with a pinned favorite, a local hit and overflow elsewhere.
+        bar.setQuery({});
+        pump(50);
+        SearchResults grouped;
+        for (int i = 0; i < 8; ++i) {
+            SearchResult row;
+            row.name = u"Location result %1.txt"_s.arg(i + 1);
+            row.path = u"C:\\WinShun-preview\\"_s + row.name;
+            row.favorite = i == 0;
+            row.elsewhere = i >= 2;
+            grouped.append(row);
+        }
+        bar.results()->assign(grouped, {});
+        list->setVisible(true);
+        const QString previousSize = SystemTheme::uiSize();
+        const auto itemAt = [&](int index) {
+            QQuickItem* item = nullptr;
+            QMetaObject::invokeMethod(list, "itemAtIndex", Q_RETURN_ARG(QQuickItem*, item), Q_ARG(int, index));
+            return item;
+        };
+        for (const QString& size : {u"dense"_s, u"compact"_s, u"standard"_s, u"roomy"_s}) {
+            SystemTheme::setUiSize(size);
+            DialogBar::setUiSize(size);
+            const int heading = window->property("captionHeight").toInt();
+            list->setHeight(5 * bar.rowHeight() + heading + 8);
+            window->setHeight(bar.barHeight() + qRound(list->height()) + 1);
+            list->setProperty("currentIndex", 0);
+            settle(window);
+            list->setProperty("contentY", list->property("originY").toReal() - list->property("topMargin").toReal());
+            settle(window);
+            auto* local = itemAt(1);
+            auto* outside = itemAt(2);
+            check(bar.results()->elsewhereRow() == 2 && local && outside
+                    && qAbs(outside->y() - local->y() - bar.rowHeight() - heading) < 1,
+                size + u": dialog adds exactly one location heading between local and other results"_s);
+            check(saveGrab(window, output.filePath(u"dialog-location-groups-%1.png"_s.arg(size))),
+                size + u": render dialog location groups"_s);
+            if (outside) {
+                list->setProperty("contentY", outside->y() - list->property("topMargin").toReal());
+                settle(window);
+                check(window->property("firstShownRow").toInt() == 2,
+                    size + u": dialog shortcut range follows actual rows after the heading"_s);
+            }
+        }
+        SystemTheme::setUiSize(previousSize);
+        DialogBar::setUiSize(previousSize);
+        for (SearchResult& row : grouped) row.elsewhere = true;
+        bar.results()->assign(grouped, {});
+        list->setProperty("currentIndex", 0);
+        settle(window);
+        auto* firstOutside = itemAt(0);
+        check(bar.results()->elsewhereRow() == 0 && firstOutside
+                && qAbs(firstOutside->y() - list->property("originY").toReal() - window->property("captionHeight").toInt()) < 1,
+            u"dialog with no local matches puts the location heading before the first result"_s);
+        for (SearchResult& row : grouped) row.elsewhere = false;
+        bar.results()->assign(grouped, {});
+        settle(window);
+        check(bar.results()->elsewhereRow() == -1, u"dialog location heading disappears when results have no other-location section"_s);
+    }
     QFile report(output.filePath(u"dialog-navigation.json"_s));
     check(report.open(QIODevice::WriteOnly), u"write the dialog regression report"_s);
     if (report.isOpen()) {

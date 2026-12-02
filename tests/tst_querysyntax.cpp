@@ -235,7 +235,7 @@ private slots:
 
     void configuredFolderKeyword()
     {
-        for (const QString& query : {u":fd report"_s, u"report FD:"_s}) {
+        for (const QString& query : {u":fd report"_s, u"fd: report"_s, u"report :FD"_s, u"report FD:"_s}) {
             const auto folders = splitFileTypeQuery(query, {}, u"fd");
             QCOMPARE(folders.type, std::optional<int>(-2));
             QCOMPARE(folders.words, u"report"_s);
@@ -243,13 +243,25 @@ private slots:
             QVERIFY(!disabled.type);
             QCOMPARE(disabled.words, query);
         }
-        const auto previous = splitFileTypeQuery(u":folder report"_s, {}, u"fd");
-        QVERIFY(!previous.type);
-        QCOMPARE(previous.words, u":folder report"_s);
+        for (const QString& query : {u":fd"_s, u"fd:"_s, u":FD"_s, u"FD:"_s}) {
+            const auto folders = splitFileTypeQuery(query, {}, u"fd");
+            QCOMPARE(folders.type, std::optional<int>(-2));
+            QVERIFY(folders.words.isEmpty());
+            const auto renamed = splitFileTypeQuery(query, {}, u"dir");
+            QVERIFY(!renamed.type);
+            QCOMPARE(renamed.words, query);
+        }
+        for (const QString& query : {u":folder report"_s, u"folder: report"_s, u"\"fd:\" report"_s, u"C:"_s}) {
+            const auto literal = splitFileTypeQuery(query, {}, u"fd");
+            QVERIFY(!literal.type);
+            QCOMPARE(literal.words, query);
+        }
         const FileTypes types {{u"Documents"_s, {u"pdf"_s}, {}, u"fd"_s}};
-        const auto files = splitFileTypeQuery(u":FD report"_s, types, u"folder");
-        QCOMPARE(files.type, std::optional<int>(0));
-        QCOMPARE(files.words, u"report"_s);
+        for (const QString& query : {u":FD report"_s, u"fd: report"_s}) {
+            const auto files = splitFileTypeQuery(query, types, u"folder");
+            QCOMPARE(files.type, std::optional<int>(0));
+            QCOMPARE(files.words, u"report"_s);
+        }
     }
 
     // 名称 in the panel's filters (GitHub #457): the three boxes as a condition.
