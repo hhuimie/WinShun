@@ -6911,8 +6911,8 @@ void checkDialogSearchKeys(IndexService& index, QQmlEngine* engine, const QDir& 
                 }
             };
             findCaption(findCaption, list);
-            const auto yInList = [list](QQuickItem* item, qreal y) {
-                return item ? item->mapToItem(list->contentItem(), QPointF(0, y)).y() : -1.0;
+            const auto yInList = [window](QQuickItem* item, qreal y) {
+                return item ? item->mapToItem(window->contentItem(), QPointF(0, y)).y() : -1.0;
             };
             const qreal localBottom = yInList(local, local ? local->height() : 0);
             const qreal captionTop = yInList(caption, 0);
