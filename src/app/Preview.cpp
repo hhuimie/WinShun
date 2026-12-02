@@ -6899,9 +6899,31 @@ void checkDialogSearchKeys(IndexService& index, QQmlEngine* engine, const QDir& 
             settle(window);
             auto* local = itemAt(1);
             auto* outside = itemAt(2);
-            check(bar.results()->elsewhereRow() == 2 && local && outside
-                    && qAbs(outside->y() - local->y() - bar.rowHeight() - heading) < 1,
-                size + u": dialog adds exactly one location heading between local and other results"_s);
+            QQuickItem* caption = nullptr;
+            const auto findCaption = [&](auto&& self, QQuickItem* root) -> void {
+                if (root->objectName() == u"dialogElsewhereCaption"_s && qAbs(root->height() - heading) < 1) {
+                    caption = root;
+                    return;
+                }
+                for (QQuickItem* child : root->childItems()) {
+                    if (!caption)
+                        self(self, child);
+                }
+            };
+            findCaption(findCaption, list);
+            const auto yInList = [list](QQuickItem* item, qreal y) {
+                return item ? item->mapToItem(list->contentItem(), QPointF(0, y)).y() : -1.0;
+            };
+            const qreal localBottom = yInList(local, local ? local->height() : 0);
+            const qreal captionTop = yInList(caption, 0);
+            const qreal captionBottom = yInList(caption, caption ? caption->height() : 0);
+            const qreal outsideTop = yInList(outside, 0);
+            check(bar.results()->elsewhereRow() == 2 && local && outside && caption
+                    && qAbs(caption->height() - heading) < 1
+                    && qAbs(captionTop - localBottom) < 1
+                    && qAbs(outsideTop - captionBottom) < 1,
+                size + u": dialog heading fits visually (local bottom %1, heading %2–%3, other top %4)"_s
+                    .arg(localBottom).arg(captionTop).arg(captionBottom).arg(outsideTop));
             check(saveGrab(window, output.filePath(u"dialog-location-groups-%1.png"_s.arg(size))),
                 size + u": render dialog location groups"_s);
             if (outside) {
